@@ -1,0 +1,6 @@
+{
+  "name": "Sổ Công & Lương",
+  "description": "Ứng dụng chấm công dọc, lịch âm Việt Nam, tính lương 8 mức tăng ca và xuất phiếu lương chạy hoàn toàn offline.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

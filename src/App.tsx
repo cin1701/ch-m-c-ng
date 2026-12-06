@@ -1,0 +1,497 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  BarChart3,
+  ClipboardList,
+  ExternalLink,
+  FileSpreadsheet,
+  Mail,
+  Settings,
+  X,
+} from 'lucide-react';
+import { AttendanceGrid } from './components/AttendanceGrid';
+import { DayEntrySheet, EntryFocusField } from './components/DayEntrySheet';
+import { HolidayModal } from './components/HolidayModal';
+import { PayslipView } from './components/PayslipView';
+import { SettingsView } from './components/SettingsView';
+import { StatsView } from './components/StatsView';
+import { Toast, ToastMessage } from './components/Toast';
+import {
+  AppState,
+  AppTab,
+  DayRecord,
+  DEFAULT_APP_STATE,
+  GeneralConfig,
+  PayslipItemOverride,
+  SalaryConfig,
+} from './types/attendance';
+import { HolidayInfo } from './utils/lunarCalendar';
+import {
+  calculatePayslip,
+  formatVnd,
+  MonthDayMeta,
+} from './utils/payroll';
+import {
+  buildAttendanceCsv,
+  buildDemoAttendanceForMonth,
+  getTodayIsoLocal,
+  loadAppState,
+  saveAppState,
+  STORAGE_KEY,
+  validateJsonBackup,
+} from './utils/storage';
+
+function initInitialState(): AppState {
+  if (typeof window !== 'undefined' && window.localStorage) {
+    const existing = window.localStorage.getItem(STORAGE_KEY);
+    if (existing) {
+      return loadAppState();
+    }
+  }
+  const loaded = loadAppState();
+  if (Object.keys(loaded.attendance).length === 0) {
+    const now = new Date();
+    const todayIso = getTodayIsoLocal();
+    const demo = buildDemoAttendanceForMonth(now.getFullYear(), now.getMonth() + 1);
+    delete demo[todayIso]; // Leave today ready for quick logging
+    const seeded: AppState = {
+      ...loaded,
+      attendance: demo,
+    };
+    saveAppState(seeded);
+    return seeded;
+  }
+  return loaded;
+}
+
+export default function App() {
+  const todayIso = getTodayIsoLocal();
+  const nowInit = new Date();
+
+  const [state, setState] = useState<AppState>(() => initInitialState());
+  const [activeTab, setActiveTab] = useState<AppTab>('attendance');
+  const [selectedYear, setSelectedYear] = useState<number>(nowInit.getFullYear());
+  const [selectedMonth, setSelectedMonth] = useState<number>(nowInit.getMonth() + 1);
+
+  const [editingDay, setEditingDay] = useState<{
+    meta: MonthDayMeta;
+    field: EntryFocusField;
+  } | null>(null);
+  const [holidayModalOpen, setHolidayModalOpen] = useState(false);
+  const [gmailModalOpen, setGmailModalOpen] = useState(false);
+  const [highlightedDate, setHighlightedDate] = useState<string | null>(null);
+  const [toast, setToast] = useState<ToastMessage | null>(null);
+
+  const lastRemindedDateRef = useRef<string | null>(null);
+
+  const showToast = useCallback((type: ToastMessage['type'], text: string) => {
+    setToast({ id: Date.now(), type, text });
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  // Persist every change automatically to localStorage
+  useEffect(() => {
+    saveAppState(state);
+  }, [state]);
+
+  // Reset scroll to top when switching tabs
+  useEffect(() => {
+    window.scrollTo({ top: 0 });
+  }, [activeTab]);
+
+  // Daily reminder scheduler (checks every 30 seconds)
+  const triggerReminder = useCallback(
+    (isTest = false) => {
+      const msg = isTest
+        ? 'Nhắc chấm công: Đừng quên ghi lại ngày công & tăng ca hôm nay!'
+        : `Đến giờ chấm công (${state.general.reminderTime}): Hôm nay bạn chưa chấm công!`;
+
+      showToast('info', msg);
+
+      if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+        try {
+          new Notification('Sổ Công & Lương', { body: msg });
+        } catch {
+          // Ignore browser notification failure
+        }
+      }
+    },
+    [showToast, state.general.reminderTime]
+  );
+
+  useEffect(() => {
+    if (!state.general.reminderEnabled) return;
+
+    const checkReminder = () => {
+      const now = new Date();
+      const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+      const currentIso = getTodayIsoLocal();
+      const hasLoggedToday = Boolean(state.attendance[currentIso]);
+
+      if (
+        hhmm === state.general.reminderTime &&
+        !hasLoggedToday &&
+        lastRemindedDateRef.current !== currentIso
+      ) {
+        lastRemindedDateRef.current = currentIso;
+        triggerReminder(false);
+      }
+    };
+
+    checkReminder();
+    const interval = window.setInterval(checkReminder, 30000);
+    return () => window.clearInterval(interval);
+  }, [state.general.reminderEnabled, state.general.reminderTime, state.attendance, triggerReminder]);
+
+  const handleChangeMonth = (delta: number) => {
+    const dt = new Date(selectedYear, selectedMonth - 1 + delta, 1);
+    setSelectedYear(dt.getFullYear());
+    setSelectedMonth(dt.getMonth() + 1);
+    setHighlightedDate(null);
+  };
+
+  const handleJumpToday = () => {
+    const now = new Date();
+    setSelectedYear(now.getFullYear());
+    setSelectedMonth(now.getMonth() + 1);
+    setHighlightedDate(todayIso);
+    setActiveTab('attendance');
+    window.setTimeout(() => {
+      document.getElementById(`day-row-${todayIso}`)?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'center',
+      });
+    }, 80);
+  };
+
+  const handleSelectHoliday = (holiday: HolidayInfo) => {
+    const [yStr, mStr] = holiday.date.split('-');
+    setSelectedYear(Number(yStr));
+    setSelectedMonth(Number(mStr));
+    setHighlightedDate(holiday.date);
+    setHolidayModalOpen(false);
+    setActiveTab('attendance');
+    showToast('info', `Đã chuyển tới ${holiday.name} (${holiday.date.split('-').reverse().join('/')})`);
+    window.setTimeout(() => {
+      document.getElementById(`day-row-${holiday.date}`)?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'center',
+      });
+    }, 100);
+  };
+
+  const handleSaveDay = (date: string, nextRecord: DayRecord | null) => {
+    setState((prev) => {
+      const nextAttendance = { ...prev.attendance };
+      if (nextRecord === null) {
+        delete nextAttendance[date];
+      } else {
+        nextAttendance[date] = nextRecord;
+      }
+      return {
+        ...prev,
+        attendance: nextAttendance,
+      };
+    });
+    setEditingDay(null);
+    showToast('success', nextRecord ? `Đã lưu chấm công ${date.split('-').reverse().join('/')}` : 'Đã xóa dữ liệu ngày');
+  };
+
+  const handleUpdateOverride = (
+    monthKey: string,
+    itemId: string,
+    override: PayslipItemOverride | null
+  ) => {
+    setState((prev) => {
+      const nextOverrides = { ...prev.payslipOverrides };
+      const monthMap = { ...(nextOverrides[monthKey] ?? {}) };
+      if (override === null) {
+        delete monthMap[itemId];
+      } else {
+        monthMap[itemId] = override;
+      }
+      if (Object.keys(monthMap).length === 0) {
+        delete nextOverrides[monthKey];
+      } else {
+        nextOverrides[monthKey] = monthMap;
+      }
+      return {
+        ...prev,
+        payslipOverrides: nextOverrides,
+      };
+    });
+    showToast('success', 'Đã cập nhật dòng phiếu lương');
+  };
+
+  const handleUpdateGeneral = (patch: Partial<GeneralConfig>) => {
+    setState((prev) => ({
+      ...prev,
+      general: { ...prev.general, ...patch },
+    }));
+  };
+
+  const handleUpdateSalary = (nextSalary: SalaryConfig) => {
+    setState((prev) => ({
+      ...prev,
+      salary: nextSalary,
+    }));
+  };
+
+  const triggerDownload = (filename: string, content: string, mimeType: string) => {
+    const blob = new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleExportCsv = () => {
+    const csv = buildAttendanceCsv(selectedYear, selectedMonth, state.attendance);
+    const name = `bang-cong-${selectedYear}-${String(selectedMonth).padStart(2, '0')}.csv`;
+    triggerDownload(name, csv, 'text/csv;charset=utf-8;');
+    showToast('success', `Đã xuất file ${name}`);
+  };
+
+  const handleExportJson = () => {
+    const json = JSON.stringify(state, null, 2);
+    const name = `sao-luu-socong-${getTodayIsoLocal()}.json`;
+    triggerDownload(name, json, 'application/json;charset=utf-8;');
+    showToast('success', `Đã tải xuống file sao lưu ${name}`);
+  };
+
+  const handleImportJsonText = (text: string) => {
+    const res = validateJsonBackup(text);
+    if (!res.valid || !res.state) {
+      showToast('error', res.error ?? 'File JSON không hợp lệ');
+      return;
+    }
+    setState(res.state);
+    showToast('success', 'Đã khôi phục toàn bộ dữ liệu từ file JSON');
+  };
+
+  const handleLoadDemoMonth = () => {
+    const demo = buildDemoAttendanceForMonth(selectedYear, selectedMonth);
+    setState((prev) => ({
+      ...prev,
+      attendance: {
+        ...prev.attendance,
+        ...demo,
+      },
+    }));
+    showToast('success', `Đã nạp dữ liệu chấm công mẫu cho tháng ${selectedMonth}/${selectedYear}`);
+  };
+
+  const handleResetAll = () => {
+    const fresh = structuredClone(DEFAULT_APP_STATE);
+    setState(fresh);
+    saveAppState(fresh);
+    showToast('info', 'Đã xóa toàn bộ dữ liệu về mặc định');
+  };
+
+  const payslipPreview = useMemo(
+    () => calculatePayslip(selectedYear, selectedMonth, state),
+    [selectedYear, selectedMonth, state]
+  );
+
+  const gmailSubject = encodeURIComponent(
+    `[Sổ Công & Lương] Sao lưu dữ liệu ${selectedMonth}/${selectedYear}`
+  );
+  const gmailSummaryBody = encodeURIComponent(
+    `Sao lưu dữ liệu Sổ Công & Lương\n` +
+      `Tháng ${selectedMonth}/${selectedYear}: ${payslipPreview.summary.totalWorkDays} công · ` +
+      `Tăng ca ${payslipPreview.summary.totalOtHours}h · Thực lãnh ${formatVnd(payslipPreview.totals.netPay)}\n\n` +
+      `--- DỮ LIỆU JSON SAO LƯU ---\n` +
+      JSON.stringify(state).slice(0, 1400) +
+      (JSON.stringify(state).length > 1400
+        ? '\n...(File JSON đầy đủ đã được tải/sao chép để bạn đính kèm vào email)'
+        : '')
+  );
+
+  const navItems: Array<{ id: AppTab; label: string; icon: typeof ClipboardList }> = [
+    { id: 'attendance', label: 'Chấm công', icon: ClipboardList },
+    { id: 'payslip', label: 'Phiếu lương', icon: FileSpreadsheet },
+    { id: 'stats', label: 'Thống kê', icon: BarChart3 },
+    { id: 'settings', label: 'Cài đặt', icon: Settings },
+  ];
+
+  return (
+    <div className="min-h-dvh flex flex-col">
+      <Toast toast={toast} onDismiss={() => setToast(null)} />
+
+      {/* Main Content */}
+      <main className="flex-1 max-w-6xl w-full mx-auto px-3 sm:px-6 lg:px-8 pt-3 sm:pt-4 pb-28">
+        {activeTab === 'attendance' && (
+          <AttendanceGrid
+            year={selectedYear}
+            month={selectedMonth}
+            todayIso={todayIso}
+            highlightedDate={highlightedDate}
+            attendance={state.attendance}
+            general={state.general}
+            onChangeMonth={handleChangeMonth}
+            onJumpToday={handleJumpToday}
+            onOpenHolidayModal={() => setHolidayModalOpen(true)}
+            onExportCsv={handleExportCsv}
+            onSelectCell={(meta, field) => setEditingDay({ meta, field })}
+          />
+        )}
+
+        {activeTab === 'payslip' && (
+          <PayslipView
+            year={selectedYear}
+            month={selectedMonth}
+            state={state}
+            onChangeMonth={handleChangeMonth}
+            onUpdateOverride={handleUpdateOverride}
+            onNotify={showToast}
+          />
+        )}
+
+        {activeTab === 'stats' && (
+          <StatsView
+            year={selectedYear}
+            month={selectedMonth}
+            state={state}
+            onChangeMonth={handleChangeMonth}
+          />
+        )}
+
+        {activeTab === 'settings' && (
+          <SettingsView
+            year={selectedYear}
+            month={selectedMonth}
+            state={state}
+            onUpdateGeneral={handleUpdateGeneral}
+            onUpdateSalary={handleUpdateSalary}
+            onExportJson={handleExportJson}
+            onImportJsonText={handleImportJsonText}
+            onExportCsv={handleExportCsv}
+            onSendBackupGmail={() => setGmailModalOpen(true)}
+            onLoadDemoMonth={handleLoadDemoMonth}
+            onResetAll={handleResetAll}
+            onTestReminder={() => triggerReminder(true)}
+          />
+        )}
+      </main>
+
+      {/* Floating iOS Frosted Glass Bottom Dock */}
+      <nav
+        aria-label="Thanh điều hướng chính"
+        className="no-print fixed bottom-2.5 left-3 right-3 md:left-1/2 md:right-auto md:-translate-x-1/2 md:w-[440px] md:bottom-4 z-40 ios-glass-dock rounded-3xl px-2 py-1 pb-safe"
+      >
+        <div className="grid grid-cols-4 items-center gap-1">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`min-h-[48px] rounded-2xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
+                  active ? 'bg-sky-600/12 text-sky-700' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Icon className="w-5 h-5" />
+                <span className="text-[11px] font-semibold tracking-tight whitespace-nowrap">
+                  {item.label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
+      {/* Bottom Sheet for Quick Day Entry */}
+      <DayEntrySheet
+        dayMeta={editingDay?.meta ?? null}
+        record={editingDay ? state.attendance[editingDay.meta.date] : undefined}
+        initialField={editingDay?.field ?? 'work'}
+        isPayday={editingDay?.meta.dayOfMonth === state.general.paydayDay}
+        isToday={editingDay?.meta.date === todayIso}
+        onClose={() => setEditingDay(null)}
+        onSave={handleSaveDay}
+      />
+
+      {/* Holiday Lookup Modal */}
+      <HolidayModal
+        open={holidayModalOpen}
+        initialYear={selectedYear}
+        onClose={() => setHolidayModalOpen(false)}
+        onSelectHoliday={handleSelectHoliday}
+      />
+
+      {/* Gmail Backup Modal */}
+      {gmailModalOpen && (
+        <div
+          className="no-print fixed inset-0 z-50 flex items-end md:items-center justify-center bg-slate-900/40 backdrop-blur-sm p-0 md:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="gmail-modal-title"
+        >
+          <div className="fixed inset-0" onClick={() => setGmailModalOpen(false)} aria-hidden="true" />
+          <div className="relative z-10 w-full md:max-w-md ios-glass rounded-t-3xl md:rounded-3xl bg-white/95 overflow-hidden animate-sheet-up">
+            <div className="md:hidden pt-3 pb-1 flex justify-center">
+              <div className="w-10 h-1.5 rounded-full bg-slate-300" />
+            </div>
+            <div className="px-5 pt-3 md:pt-5 pb-3 border-b border-slate-200/70 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Mail className="w-5 h-5 text-sky-600" />
+                <h3 id="gmail-modal-title" className="text-base font-bold text-slate-900">
+                  Gửi sao lưu qua Gmail
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setGmailModalOpen(false)}
+                aria-label="Đóng cửa sổ gửi Gmail"
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-2xl text-slate-500 hover:bg-slate-100"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4">
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Bạn có thể tải file JSON sao lưu về máy để đính kèm, hoặc mở trực tiếp Gmail với bản tóm tắt công &amp; lương tháng {selectedMonth}/{selectedYear}.
+              </p>
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleExportJson();
+                  }}
+                  className="w-full min-h-[44px] px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-900 text-xs font-semibold flex items-center justify-center gap-2"
+                >
+                  1. Tải file JSON để đính kèm
+                </button>
+                <a
+                  href={`https://mail.google.com/mail/?view=cm&fs=1&su=${gmailSubject}&body=${gmailSummaryBody}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full min-h-[44px] px-4 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold flex items-center justify-center gap-2"
+                >
+                  <span>2. Mở Gmail soạn thư ngay</span>
+                  <ExternalLink className="w-4 h-4" />
+                </a>
+                <a
+                  href={`mailto:?subject=${gmailSubject}&body=${gmailSummaryBody}`}
+                  className="w-full min-h-[44px] px-4 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-800 text-xs font-semibold flex items-center justify-center gap-2"
+                >
+                  Mở ứng dụng Email mặc định trên máy
+                </a>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
