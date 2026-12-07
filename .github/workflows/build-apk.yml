@@ -35,11 +35,15 @@ jobs:
 
       - name: Prepare Capacitor Android project
         run: |
-          npm install --no-save --legacy-peer-deps @capacitor/core@^7 @capacitor/cli@^7 @capacitor/android@^7
+          npm install --no-save --legacy-peer-deps @capacitor/core@^7 @capacitor/cli@^7 @capacitor/android@^7 @capacitor/assets@^3 @capacitor/local-notifications@^7
           if [ ! -d "android" ]; then
             npx cap add android
           fi
+          if [ -f "assets/icon-only.png" ] || [ -f "assets/icon.png" ]; then
+            npx capacitor-assets generate --android --iconBackgroundColor '#1e64ec' --iconBackgroundColorDark '#0d358c' || true
+          fi
           npx cap sync android
+          node scripts/patch-android-manifest.mjs
 
       - name: Build Debug APK with Gradle
         working-directory: android
@@ -50,6 +54,6 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v6
         with:
-          name: so-cong-luong-debug-apk
+          name: so-cham-cong-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error

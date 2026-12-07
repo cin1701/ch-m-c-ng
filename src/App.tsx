@@ -10,9 +10,11 @@ import {
 } from 'lucide-react';
 import { AttendanceGrid } from './components/AttendanceGrid';
 import { DayEntrySheet, EntryFocusField } from './components/DayEntrySheet';
+import { DevicePermissionBanner } from './components/DevicePermissionBanner';
 import { HolidayModal } from './components/HolidayModal';
 import { PayslipView } from './components/PayslipView';
 import { SettingsView } from './components/SettingsView';
+import { ShiftNotificationModal } from './components/ShiftNotificationModal';
 import { StatsView } from './components/StatsView';
 import { Toast, ToastMessage } from './components/Toast';
 import {
@@ -23,11 +25,25 @@ import {
   GeneralConfig,
   PayslipItemOverride,
   SalaryConfig,
+  ShiftType,
 } from './types/attendance';
-import { HolidayInfo } from './utils/lunarCalendar';
+import { getHolidayForDate, HolidayInfo } from './utils/lunarCalendar';
+import {
+  applyAutoWorkAttendance,
+  applyShiftEndOvertime,
+  DevicePermissionsStatus,
+  dispatchDeviceNotification,
+  evaluateShiftNotificationTrigger,
+  getCapacitorLocalNotifications,
+  getDevicePermissionsStatus,
+  requestEssentialDevicePermissions,
+  ShiftNotificationKind,
+  syncCapacitorShiftNotifications,
+} from './utils/notifications';
 import {
   calculatePayslip,
   formatVnd,
+  getMonthDays,
   MonthDayMeta,
 } from './utils/payroll';
 import {
@@ -80,11 +96,111 @@ export default function App() {
   const [gmailModalOpen, setGmailModalOpen] = useState(false);
   const [highlightedDate, setHighlightedDate] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
+  const [activeShiftNotif, setActiveShiftNotif] = useState<ShiftNotificationKind | null>(null);
+  const [permStatus, setPermStatus] = useState<DevicePermissionsStatus | null>(null);
+  const [permRequesting, setPermRequesting] = useState(false);
+  const [permBannerDismissed, setPermBannerDismissed] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || !window.localStorage) return false;
+    return window.localStorage.getItem('socong_permission_prompt_dismissed_v1') === '1';
+  });
 
-  const lastRemindedDateRef = useRef<string | null>(null);
+  const lastStartNotifiedDateRef = useRef<string | null>(null);
+  const lastEndNotifiedDateRef = useRef<string | null>(null);
 
   const showToast = useCallback((type: ToastMessage['type'], text: string) => {
     setToast({ id: Date.now(), type, text });
+  }, []);
+
+  const refreshPermissions = useCallback(async () => {
+    const status = await getDevicePermissionsStatus();
+    setPermStatus(status);
+    return status;
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void refreshPermissions().then(async (status) => {
+      if (!active) return;
+      if (
+        status.isNativeAndroid &&
+        status.notification === 'default' &&
+        typeof window !== 'undefined' &&
+        window.localStorage?.getItem('socong_native_perm_requested_v1') !== '1'
+      ) {
+        window.localStorage?.setItem('socong_native_perm_requested_v1', '1');
+        const next = await requestEssentialDevicePermissions();
+        if (!active) return;
+        setPermStatus(next);
+        if (next.notification === 'granted') {
+          setState((prev) => ({
+            ...prev,
+            general: { ...prev.general, reminderEnabled: true },
+          }));
+          window.localStorage?.setItem('socong_permission_prompt_dismissed_v1', '1');
+          setPermBannerDismissed(true);
+        }
+      }
+    });
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshPermissions();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      active = false;
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [refreshPermissions]);
+
+  const handleRequestEssentialPermissions = useCallback(async () => {
+    setPermRequesting(true);
+    try {
+      const next = await requestEssentialDevicePermissions();
+      setPermStatus(next);
+
+      if (next.notification === 'granted') {
+        setState((prev) => ({
+          ...prev,
+          general: { ...prev.general, reminderEnabled: true },
+        }));
+        if (typeof window !== 'undefined' && window.localStorage) {
+          window.localStorage.setItem('socong_permission_prompt_dismissed_v1', '1');
+        }
+        setPermBannerDismissed(true);
+        showToast(
+          'success',
+          next.storagePersisted
+            ? 'Đã cấp quyền thông báo và bảo vệ dữ liệu ổn định trên máy'
+            : 'Đã cấp quyền thông báo trên thiết bị'
+        );
+      } else if (next.notification === 'denied') {
+        if (typeof window !== 'undefined' && window.localStorage) {
+          window.localStorage.setItem('socong_permission_prompt_dismissed_v1', '1');
+        }
+        setPermBannerDismissed(true);
+        showToast(
+          'error',
+          'Quyền thông báo đang bị chặn. Hãy mở Cài đặt ứng dụng trên điện thoại để bật lại.'
+        );
+      } else {
+        showToast(
+          'info',
+          next.storagePersisted
+            ? 'Đã kích hoạt lưu trữ bền vững ngoại tuyến trên máy'
+            : 'Thiết bị chưa hỗ trợ thông báo hệ thống tại môi trường này'
+        );
+      }
+    } finally {
+      setPermRequesting(false);
+    }
+  }, [showToast]);
+
+  const handleDismissPermissionBanner = useCallback(() => {
+    setPermBannerDismissed(true);
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem('socong_permission_prompt_dismissed_v1', '1');
+    }
   }, []);
 
   useEffect(() => {
@@ -103,49 +219,185 @@ export default function App() {
     window.scrollTo({ top: 0 });
   }, [activeTab]);
 
-  // Daily reminder scheduler (checks every 30 seconds)
-  const triggerReminder = useCallback(
-    (isTest = false) => {
-      const msg = isTest
-        ? 'Nhắc chấm công: Đừng quên ghi lại ngày công & tăng ca hôm nay!'
-        : `Đến giờ chấm công (${state.general.reminderTime}): Hôm nay bạn chưa chấm công!`;
+  // Sync native Capacitor LocalNotifications when notification settings change
+  useEffect(() => {
+    syncCapacitorShiftNotifications(state.general);
+  }, [
+    state.general.reminderEnabled,
+    state.general.reminderDays,
+    state.general.shiftStartTime,
+    state.general.shiftEndTime,
+  ]);
 
-      showToast('info', msg);
-
-      if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-        try {
-          new Notification('Sổ Công & Lương', { body: msg });
-        } catch {
-          // Ignore browser notification failure
-        }
-      }
+  const handleAutoCheckInToday = useCallback(
+    (shift: ShiftType = 'day') => {
+      const currentIso = getTodayIsoLocal();
+      lastStartNotifiedDateRef.current = currentIso;
+      setState((prev) => {
+        const nextRec = applyAutoWorkAttendance(prev.attendance[currentIso], currentIso, shift);
+        return {
+          ...prev,
+          attendance: {
+            ...prev.attendance,
+            [currentIso]: nextRec,
+          },
+        };
+      });
+      setActiveShiftNotif(null);
+      setActiveTab('attendance');
+      setHighlightedDate(currentIso);
+      showToast(
+        'success',
+        `Đã tự động chấm 1 công (${shift === 'night' ? 'Ca đêm' : 'Ca ngày'}) hôm nay`
+      );
     },
-    [showToast, state.general.reminderTime]
+    [showToast]
   );
 
-  useEffect(() => {
-    if (!state.general.reminderEnabled) return;
-
-    const checkReminder = () => {
-      const now = new Date();
-      const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  const handleSaveShiftEndOvertime = useCallback(
+    (hours: number) => {
       const currentIso = getTodayIsoLocal();
-      const hasLoggedToday = Boolean(state.attendance[currentIso]);
+      const now = new Date();
+      const isHoliday = Boolean(getHolidayForDate(currentIso));
+      lastEndNotifiedDateRef.current = currentIso;
 
-      if (
-        hhmm === state.general.reminderTime &&
-        !hasLoggedToday &&
-        lastRemindedDateRef.current !== currentIso
-      ) {
-        lastRemindedDateRef.current = currentIso;
-        triggerReminder(false);
+      setState((prev) => {
+        const nextRec = applyShiftEndOvertime(
+          prev.attendance[currentIso],
+          currentIso,
+          hours,
+          { dayOfWeek: now.getDay(), isHoliday },
+          prev.attendance[currentIso]?.shift ?? 'day'
+        );
+        const nextAttendance = { ...prev.attendance };
+        if (nextRec === null) {
+          delete nextAttendance[currentIso];
+        } else {
+          nextAttendance[currentIso] = nextRec;
+        }
+        return {
+          ...prev,
+          attendance: nextAttendance,
+        };
+      });
+
+      setActiveShiftNotif(null);
+      setActiveTab('attendance');
+      setHighlightedDate(currentIso);
+      showToast(
+        'success',
+        hours > 0
+          ? `Đã lưu tăng ca ${hours} giờ cho ngày hôm nay`
+          : 'Đã xác nhận không tăng ca hôm nay'
+      );
+    },
+    [showToast]
+  );
+
+  // Trigger interactive notification card + device/browser notification
+  const triggerShiftNotification = useCallback(
+    (kind: ShiftNotificationKind) => {
+      const shiftTime =
+        kind === 'start' ? state.general.shiftStartTime : state.general.shiftEndTime;
+
+      setActiveShiftNotif(kind);
+      void dispatchDeviceNotification(kind, shiftTime, (clickedKind) => {
+        setActiveShiftNotif(clickedKind);
+      });
+    },
+    [state.general.shiftEndTime, state.general.shiftStartTime]
+  );
+
+  // Listen to Service Worker / URL / Capacitor notification click actions
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    const params = new URLSearchParams(window.location.search);
+    const notifAction = params.get('notifAction');
+    const notifKind = params.get('notifKind');
+    if (notifAction === 'auto_checkin') {
+      handleAutoCheckInToday('day');
+      window.history.replaceState({}, '', window.location.pathname);
+    } else if (notifKind === 'start' || notifKind === 'end') {
+      setActiveShiftNotif(notifKind);
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+
+    const onSwMessage = (event: MessageEvent) => {
+      const payload = event.data as { type?: string; kind?: string; action?: string } | undefined;
+      if (payload?.type !== 'SHIFT_NOTIFICATION_ACTION') return;
+      if (payload.action === 'auto_checkin') {
+        handleAutoCheckInToday('day');
+      } else if (payload.kind === 'end' || payload.kind === 'start') {
+        setActiveShiftNotif(payload.kind);
       }
     };
 
-    checkReminder();
-    const interval = window.setInterval(checkReminder, 30000);
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', onSwMessage);
+    }
+
+    let capListenerHandle: { remove: () => Promise<void> } | null = null;
+    const capNotif = getCapacitorLocalNotifications();
+    if (capNotif?.addListener) {
+      void capNotif
+        .addListener('localNotificationActionPerformed', (event) => {
+          const kind = event?.notification?.extra?.kind;
+          if (event?.actionId === 'AUTO_CHECKIN_TODAY' || kind === 'start') {
+            if (event?.actionId === 'AUTO_CHECKIN_TODAY') {
+              handleAutoCheckInToday('day');
+            } else {
+              setActiveShiftNotif('start');
+            }
+          } else if (event?.actionId === 'OPEN_OT_PROMPT' || kind === 'end') {
+            setActiveShiftNotif('end');
+          }
+        })
+        .then((handle) => {
+          capListenerHandle = handle;
+        })
+        .catch(() => {
+          // Ignore listener failures
+        });
+    }
+
+    return () => {
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', onSwMessage);
+      }
+      void capListenerHandle?.remove();
+    };
+  }, [handleAutoCheckInToday]);
+
+  // Scheduled notification evaluator (checks every 20 seconds)
+  useEffect(() => {
+    if (!state.general.reminderEnabled) return;
+
+    const checkSchedule = () => {
+      const now = new Date();
+      const currentIso = getTodayIsoLocal();
+      const kind = evaluateShiftNotificationTrigger({
+        now,
+        todayIso: currentIso,
+        general: state.general,
+        todayRecord: state.attendance[currentIso],
+        lastStartSentDate: lastStartNotifiedDateRef.current,
+        lastEndSentDate: lastEndNotifiedDateRef.current,
+      });
+
+      if (kind === 'start') {
+        lastStartNotifiedDateRef.current = currentIso;
+        triggerShiftNotification('start');
+      } else if (kind === 'end') {
+        lastEndNotifiedDateRef.current = currentIso;
+        triggerShiftNotification('end');
+      }
+    };
+
+    checkSchedule();
+    const interval = window.setInterval(checkSchedule, 20000);
     return () => window.clearInterval(interval);
-  }, [state.general.reminderEnabled, state.general.reminderTime, state.attendance, triggerReminder]);
+  }, [state.general, state.attendance, triggerShiftNotification]);
 
   const handleChangeMonth = (delta: number) => {
     const dt = new Date(selectedYear, selectedMonth - 1 + delta, 1);
@@ -262,7 +514,7 @@ export default function App() {
 
   const handleExportJson = () => {
     const json = JSON.stringify(state, null, 2);
-    const name = `sao-luu-socong-${getTodayIsoLocal()}.json`;
+    const name = `sao-luu-sochamcong-${getTodayIsoLocal()}.json`;
     triggerDownload(name, json, 'application/json;charset=utf-8;');
     showToast('success', `Đã tải xuống file sao lưu ${name}`);
   };
@@ -302,10 +554,10 @@ export default function App() {
   );
 
   const gmailSubject = encodeURIComponent(
-    `[Sổ Công & Lương] Sao lưu dữ liệu ${selectedMonth}/${selectedYear}`
+    `[Sổ Chấm Công] Sao lưu dữ liệu ${selectedMonth}/${selectedYear}`
   );
   const gmailSummaryBody = encodeURIComponent(
-    `Sao lưu dữ liệu Sổ Công & Lương\n` +
+    `Sao lưu dữ liệu Sổ Chấm Công\n` +
       `Tháng ${selectedMonth}/${selectedYear}: ${payslipPreview.summary.totalWorkDays} công · ` +
       `Tăng ca ${payslipPreview.summary.totalOtHours}h · Thực lãnh ${formatVnd(payslipPreview.totals.netPay)}\n\n` +
       `--- DỮ LIỆU JSON SAO LƯU ---\n` +
@@ -328,6 +580,17 @@ export default function App() {
 
       {/* Main Content */}
       <main className="flex-1 max-w-6xl w-full mx-auto px-3 sm:px-6 lg:px-8 pt-3 sm:pt-4 pb-28">
+        {activeTab === 'attendance' &&
+          !permBannerDismissed &&
+          permStatus &&
+          permStatus.notification === 'default' && (
+            <DevicePermissionBanner
+              busy={permRequesting}
+              onGrantAll={() => void handleRequestEssentialPermissions()}
+              onDismiss={handleDismissPermissionBanner}
+            />
+          )}
+
         {activeTab === 'attendance' && (
           <AttendanceGrid
             year={selectedYear}
@@ -369,6 +632,11 @@ export default function App() {
             year={selectedYear}
             month={selectedMonth}
             state={state}
+            permissionStatus={permStatus}
+            onRequestEssentialPermissions={handleRequestEssentialPermissions}
+            onRefreshPermissions={async () => {
+              await refreshPermissions();
+            }}
             onUpdateGeneral={handleUpdateGeneral}
             onUpdateSalary={handleUpdateSalary}
             onExportJson={handleExportJson}
@@ -377,7 +645,7 @@ export default function App() {
             onSendBackupGmail={() => setGmailModalOpen(true)}
             onLoadDemoMonth={handleLoadDemoMonth}
             onResetAll={handleResetAll}
-            onTestReminder={() => triggerReminder(true)}
+            onTestNotification={triggerShiftNotification}
           />
         )}
       </main>
@@ -417,6 +685,8 @@ export default function App() {
         initialField={editingDay?.field ?? 'work'}
         isPayday={editingDay?.meta.dayOfMonth === state.general.paydayDay}
         isToday={editingDay?.meta.date === todayIso}
+        otHourPresets={state.general.otHourPresets}
+        onUpdateOtPresets={(nextPresets) => handleUpdateGeneral({ otHourPresets: nextPresets })}
         onClose={() => setEditingDay(null)}
         onSave={handleSaveDay}
       />
@@ -427,6 +697,40 @@ export default function App() {
         initialYear={selectedYear}
         onClose={() => setHolidayModalOpen(false)}
         onSelectHoliday={handleSelectHoliday}
+      />
+
+      {/* Interactive Device Shift Notification Modal */}
+      <ShiftNotificationModal
+        kind={activeShiftNotif}
+        todayIso={todayIso}
+        shiftStartTime={state.general.shiftStartTime}
+        shiftEndTime={state.general.shiftEndTime}
+        otHourPresets={state.general.otHourPresets}
+        isSunday={nowInit.getDay() === 0}
+        isHoliday={Boolean(getHolidayForDate(todayIso))}
+        onAutoCheckIn={handleAutoCheckInToday}
+        onSelectOvertimeHours={handleSaveShiftEndOvertime}
+        onOpenManualEntry={() => {
+          const now = new Date();
+          const metaList = getMonthDays(now.getFullYear(), now.getMonth() + 1);
+          const todayMeta = metaList.find((m) => m.date === todayIso);
+          const field: EntryFocusField =
+            activeShiftNotif === 'end'
+              ? todayMeta?.holiday
+                ? 'holiday'
+                : todayMeta?.dayOfWeek === 0
+                  ? 'sunday'
+                  : 'ot'
+              : 'work';
+          setActiveShiftNotif(null);
+          if (todayMeta) {
+            setSelectedYear(now.getFullYear());
+            setSelectedMonth(now.getMonth() + 1);
+            setActiveTab('attendance');
+            setEditingDay({ meta: todayMeta, field });
+          }
+        }}
+        onDismiss={() => setActiveShiftNotif(null)}
       />
 
       {/* Gmail Backup Modal */}

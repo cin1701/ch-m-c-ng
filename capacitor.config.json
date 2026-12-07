@@ -1,6 +1,6 @@
 {
   "appId": "vn.socong.luong",
-  "appName": "Sổ Công & Lương",
+  "appName": "Sổ Chấm Công",
   "webDir": "dist",
   "server": {
     "androidScheme": "https"

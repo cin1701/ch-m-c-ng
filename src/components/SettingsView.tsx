@@ -19,16 +19,25 @@ import {
   AppState,
   BuiltInAllowanceKey,
   DEFAULT_ALLOWANCE_LABELS,
-  DEFAULT_APP_STATE,
   GeneralConfig,
   SalaryConfig,
 } from '../types/attendance';
+import {
+  DevicePermissionsStatus,
+  formatWeekdayList,
+  openAndroidExactAlarmSettings,
+  ShiftNotificationKind,
+  WEEKDAY_OPTIONS,
+} from '../utils/notifications';
 import { formatNumberVN, formatVnd } from '../utils/payroll';
 
 interface SettingsViewProps {
   year: number;
   month: number;
   state: AppState;
+  permissionStatus: DevicePermissionsStatus | null;
+  onRequestEssentialPermissions: () => Promise<void>;
+  onRefreshPermissions: () => Promise<void>;
   onUpdateGeneral: (next: Partial<GeneralConfig>) => void;
   onUpdateSalary: (next: SalaryConfig) => void;
   onExportJson: () => void;
@@ -37,10 +46,10 @@ interface SettingsViewProps {
   onSendBackupGmail: () => void;
   onLoadDemoMonth: () => void;
   onResetAll: () => void;
-  onTestReminder: () => void;
+  onTestNotification: (kind: ShiftNotificationKind) => void;
 }
 
-type AccordionKey = 'salary' | 'backup' | 'reminder';
+type AccordionKey = 'salary' | 'backup' | 'notification';
 
 function CurrencyInput({
   id,
@@ -98,6 +107,9 @@ export function SettingsView({
   year,
   month,
   state,
+  permissionStatus,
+  onRequestEssentialPermissions,
+  onRefreshPermissions,
   onUpdateGeneral,
   onUpdateSalary,
   onExportJson,
@@ -106,7 +118,7 @@ export function SettingsView({
   onSendBackupGmail,
   onLoadDemoMonth,
   onResetAll,
-  onTestReminder,
+  onTestNotification,
 }: SettingsViewProps) {
   const [activeSection, setActiveSection] = useState<AccordionKey | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
@@ -230,9 +242,18 @@ export function SettingsView({
       ? 'Mức lương, Phụ cấp & Hệ số'
       : activeSection === 'backup'
         ? 'Sao lưu JSON/CSV, Gmail & Phép năm'
-        : activeSection === 'reminder'
-          ? 'Nhắc chấm công hàng ngày'
+        : activeSection === 'notification'
+          ? 'Thông báo'
           : '';
+
+  const toggleReminderDay = (day: number) => {
+    const current = g.reminderDays ?? [];
+    const exists = current.includes(day);
+    const next = exists ? current.filter((d) => d !== day) : [...current, day];
+    const order = [1, 2, 3, 4, 5, 6, 0];
+    next.sort((a, b) => order.indexOf(a) - order.indexOf(b));
+    onUpdateGeneral({ reminderDays: next });
+  };
 
   if (activeSection === null) {
     return (
@@ -287,7 +308,7 @@ export function SettingsView({
 
           <button
             type="button"
-            onClick={() => openSection('reminder')}
+            onClick={() => openSection('notification')}
             className="w-full min-h-[72px] px-4 sm:px-5 py-4 flex items-center justify-between gap-3 text-left active:bg-white/60 hover:bg-white/50 transition-colors"
           >
             <div className="flex items-center gap-3.5 min-w-0">
@@ -296,10 +317,10 @@ export function SettingsView({
               </div>
               <div className="min-w-0">
                 <h3 className="text-sm sm:text-base font-bold text-slate-900">
-                  3. Nhắc chấm công hàng ngày
+                  3. Thông báo
                 </h3>
                 <p className="text-xs text-slate-500 truncate mt-0.5">
-                  {g.reminderEnabled ? `Đang bật · Lúc ${g.reminderTime}` : 'Đang tắt'}
+                  {g.reminderEnabled ? 'Đang bật' : 'Đang tắt'} · {formatWeekdayList(g.reminderDays)} · Ca {g.shiftStartTime} – {g.shiftEndTime}
                 </p>
               </div>
             </div>
@@ -308,7 +329,7 @@ export function SettingsView({
         </div>
 
         <p className="text-[11px] text-slate-400 text-center pb-2">
-          Phiên bản lưu trữ cục bộ v{DEFAULT_APP_STATE.version} · Chạy ngoại tuyến hoàn toàn
+          Phiên bản lưu trữ cục bộ v1 · Chạy ngoại tuyến hoàn toàn
         </p>
       </div>
     );
@@ -1128,60 +1149,223 @@ export function SettingsView({
         </div>
       )}
 
-      {/* Group 3: Nhắc chấm công hàng ngày */}
-      {activeSection === 'reminder' && (
-        <div className="ios-glass rounded-3xl p-4 sm:p-5 space-y-4">
-            <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-3">
-              <button
-                type="button"
-                onClick={async () => {
-                  const nextVal = !g.reminderEnabled;
-                  if (
-                    nextVal &&
-                    typeof Notification !== 'undefined' &&
-                    Notification.permission === 'default'
-                  ) {
-                    try {
-                      await Notification.requestPermission();
-                    } catch {
-                      // Ignore in restricted environments
-                    }
-                  }
-                  onUpdateGeneral({ reminderEnabled: nextVal });
-                }}
-                className={`min-h-[48px] px-4 rounded-2xl text-xs font-semibold border transition-colors ${
-                  g.reminderEnabled
-                    ? 'bg-emerald-600 text-white border-emerald-600'
-                    : 'bg-white text-slate-700 border-slate-200'
-                }`}
-              >
-                {g.reminderEnabled ? 'Đang bật nhắc hàng ngày' : 'Bật nhắc chấm công'}
-              </button>
+      {/* Group 3: Thông báo */}
+      {activeSection === 'notification' && (
+        <div className="ios-glass rounded-3xl p-4 sm:p-5 space-y-5">
+          {/* Enable Notification Toggle */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">Thông báo trên thiết bị</h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Tự động hiện thông báo vào ca để chấm công nhanh và hỏi giờ tăng ca sau khi tan ca.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                const nextVal = !g.reminderEnabled;
+                if (nextVal) {
+                  await onRequestEssentialPermissions();
+                }
+                onUpdateGeneral({ reminderEnabled: nextVal });
+              }}
+              className={`min-h-[46px] px-4 rounded-2xl text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 ${
+                g.reminderEnabled
+                  ? 'bg-emerald-600 text-white border-emerald-600'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              {g.reminderEnabled ? 'Đang bật thông báo' : 'Bật thông báo'}
+            </button>
+          </div>
 
-              <div className="flex items-center justify-between sm:justify-start gap-2">
-                <label htmlFor="cfg-reminder-time" className="text-xs font-semibold text-slate-600">
-                  Khung giờ nhắc:
-                </label>
-                <input
-                  id="cfg-reminder-time"
-                  type="time"
-                  value={g.reminderTime}
-                  onChange={(e) => onUpdateGeneral({ reminderTime: e.target.value })}
-                  className="min-h-[48px] px-3 rounded-2xl bg-white/90 border border-slate-200 font-mono-num text-sm text-slate-900"
-                />
+          {/* Weekday Schedule */}
+          <div className="pt-4 border-t border-slate-200/70 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-600">
+                Các thứ sẽ thông báo
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => onUpdateGeneral({ reminderDays: [1, 2, 3, 4, 5] })}
+                  className="min-h-[34px] px-2.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-[11px] font-semibold text-slate-700"
+                >
+                  T2 – T6
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onUpdateGeneral({ reminderDays: [1, 2, 3, 4, 5, 6] })}
+                  className="min-h-[34px] px-2.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-[11px] font-semibold text-slate-700"
+                >
+                  T2 – T7
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onUpdateGeneral({ reminderDays: [1, 2, 3, 4, 5, 6, 0] })}
+                  className="min-h-[34px] px-2.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-[11px] font-semibold text-slate-700"
+                >
+                  Cả tuần
+                </button>
               </div>
+            </div>
 
+            <div className="grid grid-cols-7 gap-1.5 sm:gap-2">
+              {WEEKDAY_OPTIONS.map((opt) => {
+                const selected = (g.reminderDays ?? []).includes(opt.day);
+                return (
+                  <button
+                    key={opt.day}
+                    type="button"
+                    aria-pressed={selected}
+                    aria-label={opt.fullLabel}
+                    onClick={() => toggleReminderDay(opt.day)}
+                    className={`min-h-[44px] rounded-2xl text-xs font-bold border transition-colors ${
+                      selected
+                        ? 'bg-sky-600 text-white border-sky-600 shadow-xs'
+                        : 'bg-white/90 text-slate-600 border-slate-200 hover:bg-white'
+                    }`}
+                  >
+                    {opt.shortLabel}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Shift Start & End Times */}
+          <div className="pt-4 border-t border-slate-200/70 grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div>
+              <label htmlFor="cfg-shift-start" className="block text-xs font-semibold text-slate-600 mb-1.5">
+                Thời gian bắt đầu ca
+              </label>
+              <input
+                id="cfg-shift-start"
+                type="time"
+                value={g.shiftStartTime}
+                onChange={(e) => onUpdateGeneral({ shiftStartTime: e.target.value })}
+                className="w-full min-h-[48px] px-3.5 rounded-2xl bg-white/90 border border-slate-200 font-mono-num text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500"
+              />
+              <p className="text-[11px] text-slate-500 mt-1">
+                Hiện thông báo để ấn vào là tự động chấm công ngày hôm đó.
+              </p>
+            </div>
+
+            <div>
+              <label htmlFor="cfg-shift-end" className="block text-xs font-semibold text-slate-600 mb-1.5">
+                Thời gian tan ca
+              </label>
+              <input
+                id="cfg-shift-end"
+                type="time"
+                value={g.shiftEndTime}
+                onChange={(e) =>
+                  onUpdateGeneral({
+                    shiftEndTime: e.target.value,
+                    reminderTime: e.target.value,
+                  })
+                }
+                className="w-full min-h-[48px] px-3.5 rounded-2xl bg-white/90 border border-slate-200 font-mono-num text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500"
+              />
+              <p className="text-[11px] text-slate-500 mt-1">
+                Sau hết ca, thông báo hỏi hôm nay tăng ca mấy giờ để lưu nhanh.
+              </p>
+            </div>
+          </div>
+
+          {/* Device Permissions & Background Stability */}
+          <div className="pt-4 border-t border-slate-200/70 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h4 className="text-xs font-bold text-slate-800">
+                  Quyền trên điện thoại &amp; Chạy ổn định
+                </h4>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Cấp quyền thông báo và lưu trữ bền vững để không bị mất dữ liệu hoặc trễ nhắc ca.
+                </p>
+              </div>
               <button
                 type="button"
-                onClick={onTestReminder}
-                className="min-h-[48px] px-4 rounded-2xl bg-white hover:bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-800"
+                onClick={() => void onRequestEssentialPermissions()}
+                className="min-h-[44px] px-4 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
               >
-                Thử nhắc ngay
+                Xin quyền thông báo &amp; ổn định
               </button>
             </div>
-            <p className="text-xs text-slate-500">
-              Khi đến khung giờ đã đặt mà ngày hôm nay chưa được chấm công, ứng dụng sẽ gửi thông báo trình duyệt kèm thông báo nổi trên màn hình.
-            </p>
+
+            <div className="rounded-2xl bg-white/85 border border-slate-200/80 divide-y divide-slate-200/70 text-xs">
+              <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+                <span className="font-medium text-slate-700 whitespace-nowrap shrink-0">
+                  Thông báo thiết bị
+                </span>
+                <span className="font-semibold text-slate-900 text-right">
+                  {permissionStatus?.notification === 'granted'
+                    ? 'Đã cho phép'
+                    : permissionStatus?.notification === 'denied'
+                      ? 'Đang bị chặn (bật trong Cài đặt máy)'
+                      : permissionStatus?.notification === 'default'
+                        ? 'Chưa cấp quyền'
+                        : 'Chưa hỗ trợ'}
+                </span>
+              </div>
+
+              <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+                <span className="font-medium text-slate-700 whitespace-nowrap shrink-0">
+                  Lưu trữ bền vững
+                </span>
+                <span className="font-semibold text-slate-900 text-right">
+                  {permissionStatus?.storagePersisted === true
+                    ? 'Đã bảo vệ ngoại tuyến'
+                    : permissionStatus?.storagePersisted === false
+                      ? 'Chưa kích hoạt'
+                      : 'Tự động theo máy'}
+                </span>
+              </div>
+
+              {permissionStatus?.isNativeAndroid && permissionStatus.exactAlarm !== 'n/a' && (
+                <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+                  <span className="font-medium text-slate-700">Hẹn giờ đúng giờ (Android)</span>
+                  {permissionStatus.exactAlarm === 'granted' ? (
+                    <span className="font-semibold text-slate-900">Đã cho phép</span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await openAndroidExactAlarmSettings();
+                        await onRefreshPermissions();
+                      }}
+                      className="min-h-[34px] px-3 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-[11px] font-semibold"
+                    >
+                      Mở cài đặt hẹn giờ
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Test Interactive Device Notification Actions */}
+          <div className="pt-4 border-t border-slate-200/70 space-y-2.5">
+            <span className="block text-xs font-semibold text-slate-600">
+              Kiểm tra bảng thông báo trên thiết bị
+            </span>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => onTestNotification('start')}
+                className="min-h-[46px] px-4 rounded-2xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold transition-colors"
+              >
+                Thử thông báo vào ca ({g.shiftStartTime})
+              </button>
+              <button
+                type="button"
+                onClick={() => onTestNotification('end')}
+                className="min-h-[46px] px-4 rounded-2xl bg-white hover:bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-800 transition-colors"
+              >
+                Thử thông báo tan ca · Hỏi tăng ca
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

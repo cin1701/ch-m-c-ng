@@ -1,12 +1,25 @@
 import { useEffect, useState } from 'react';
-import { Moon, Sun, Trash2, X, Banknote, Calendar } from 'lucide-react';
+import {
+  Banknote,
+  Calendar,
+  Check,
+  Moon,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Sun,
+  Trash2,
+  X,
+} from 'lucide-react';
 import {
   DayRecord,
+  DEFAULT_OT_HOUR_PRESETS,
   LEAVE_CODES,
   LeaveCode,
   ShiftType,
 } from '../types/attendance';
 import { MonthDayMeta } from '../utils/payroll';
+import { sanitizeOtHourPresets } from '../utils/storage';
 
 export type EntryFocusField = 'work' | 'ot' | 'sunday' | 'holiday';
 
@@ -16,6 +29,8 @@ interface DayEntrySheetProps {
   initialField: EntryFocusField;
   isPayday: boolean;
   isToday: boolean;
+  otHourPresets?: number[];
+  onUpdateOtPresets?: (presets: number[]) => void;
   onClose: () => void;
   onSave: (date: string, nextRecord: DayRecord | null) => void;
 }
@@ -29,6 +44,8 @@ export function DayEntrySheet({
   initialField,
   isPayday,
   isToday,
+  otHourPresets = DEFAULT_OT_HOUR_PRESETS,
+  onUpdateOtPresets,
   onClose,
   onSave,
 }: DayEntrySheetProps) {
@@ -47,10 +64,18 @@ export function DayEntrySheet({
   const [holidayShift, setHolidayShift] = useState<ShiftType>('day');
 
   const [note, setNote] = useState<string>('');
+  const [editingPresets, setEditingPresets] = useState(false);
+  const [presetDrafts, setPresetDrafts] = useState<string[]>(() =>
+    otHourPresets.map(String)
+  );
+  const [presetError, setPresetError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!dayMeta) return;
     setActiveTab(initialField);
+    setEditingPresets(false);
+    setPresetError(null);
+    setPresetDrafts(otHourPresets.map(String));
     const baseShift = record?.shift ?? 'day';
     setWorkDays(record?.workDays ? String(record.workDays) : '');
     setWorkShift(baseShift);
@@ -66,6 +91,7 @@ export function DayEntrySheet({
     setHolidayShift(record?.holidayShift ?? baseShift);
 
     setNote(record?.note ?? '');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dayMeta, record, initialField]);
 
   if (!dayMeta) return null;
@@ -150,6 +176,30 @@ export function DayEntrySheet({
     }
     if (trimmedNote) next.note = trimmedNote;
     onSave(dayMeta.date, next);
+  };
+
+  const openPresetEditor = () => {
+    setPresetDrafts(otHourPresets.map(String));
+    setPresetError(null);
+    setEditingPresets(true);
+  };
+
+  const handleSavePresets = () => {
+    const parsedNums: number[] = [];
+    for (const draft of presetDrafts) {
+      const n = parseNum(draft);
+      if (n !== undefined && n > 0 && n <= 24) {
+        parsedNums.push(n);
+      }
+    }
+    if (parsedNums.length === 0) {
+      setPresetError('Nhập ít nhất 1 mức giờ hợp lệ (lớn hơn 0 và tối đa 24 giờ).');
+      return;
+    }
+    const cleaned = sanitizeOtHourPresets(parsedNums);
+    onUpdateOtPresets?.(cleaned);
+    setEditingPresets(false);
+    setPresetError(null);
   };
 
   const renderShiftToggle = (
@@ -408,32 +458,156 @@ export function DayEntrySheet({
           {activeTab === 'ot' && (
             <div className="space-y-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-2">
-                  Chọn nhanh giờ tăng ca (Ngày thường)
-                </label>
-                <div className="grid grid-cols-3 gap-2">
-                  {HOUR_PRESETS.map((h) => (
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <span className="text-xs font-semibold text-slate-600">
+                    Chọn nhanh giờ tăng ca (Ngày thường)
+                  </span>
+                  {onUpdateOtPresets && (
                     <button
-                      key={h}
                       type="button"
-                      onClick={() => setOtHours(String(h))}
-                      className={`min-h-[44px] rounded-xl font-semibold text-sm border transition-all font-mono-num ${
-                        otHours === String(h)
-                          ? 'bg-sky-600 text-white border-sky-600 shadow-sm'
-                          : 'bg-white text-slate-800 border-slate-200 hover:bg-slate-50'
+                      data-testid="edit-ot-presets-btn"
+                      onClick={() => {
+                        if (editingPresets) {
+                          setEditingPresets(false);
+                          setPresetError(null);
+                        } else {
+                          openPresetEditor();
+                        }
+                      }}
+                      aria-label="Sửa giờ chọn nhanh tăng ca"
+                      aria-expanded={editingPresets}
+                      className={`min-h-[36px] px-2.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors shrink-0 ${
+                        editingPresets
+                          ? 'bg-sky-600 text-white border-sky-600'
+                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-slate-900'
                       }`}
                     >
-                      {h} giờ
+                      <Pencil className="w-3.5 h-3.5" />
+                      <span>{editingPresets ? 'Đang sửa' : 'Sửa'}</span>
                     </button>
-                  ))}
-                  <button
-                    type="button"
-                    onClick={() => setOtHours('')}
-                    className="min-h-[44px] rounded-xl font-semibold text-sm border border-rose-200 text-rose-600 bg-rose-50/70 hover:bg-rose-100 transition-colors"
-                  >
-                    Xóa
-                  </button>
+                  )}
                 </div>
+
+                {editingPresets ? (
+                  <div
+                    data-testid="ot-presets-editor"
+                    className="p-3 rounded-2xl bg-slate-100/80 border border-slate-200 space-y-3"
+                  >
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      {presetDrafts.map((val, idx) => (
+                        <div key={idx} className="flex items-center gap-1">
+                          <div className="relative flex-1">
+                            <input
+                              type="number"
+                              step="0.5"
+                              min="0.25"
+                              max="24"
+                              inputMode="decimal"
+                              aria-label={`Mức giờ chọn nhanh ${idx + 1}`}
+                              value={val}
+                              onChange={(e) => {
+                                const next = [...presetDrafts];
+                                next[idx] = e.target.value;
+                                setPresetDrafts(next);
+                                setPresetError(null);
+                              }}
+                              className="w-full min-h-[42px] pl-2.5 pr-7 rounded-xl bg-white border border-slate-200 font-mono-num text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                            />
+                            <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] font-medium text-slate-400">
+                              h
+                            </span>
+                          </div>
+                          {presetDrafts.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPresetDrafts((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                              aria-label={`Xóa mức giờ ${idx + 1}`}
+                              className="min-h-[42px] min-w-[36px] rounded-xl border border-rose-200 bg-white text-rose-500 hover:bg-rose-50 flex items-center justify-center shrink-0"
+                            >
+                              <X className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                      ))}
+
+                      {presetDrafts.length < 8 && (
+                        <button
+                          type="button"
+                          onClick={() => setPresetDrafts((prev) => [...prev, ''])}
+                          className="min-h-[42px] rounded-xl border border-dashed border-slate-300 bg-white/80 hover:bg-white text-slate-600 text-xs font-semibold inline-flex items-center justify-center gap-1"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Thêm mức</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {presetError && (
+                      <p className="text-xs font-medium text-rose-600">{presetError}</p>
+                    )}
+
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPresetDrafts(DEFAULT_OT_HOUR_PRESETS.map(String));
+                          setPresetError(null);
+                        }}
+                        className="min-h-[38px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 text-xs font-semibold inline-flex items-center gap-1"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>Mặc định</span>
+                      </button>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingPresets(false);
+                            setPresetError(null);
+                          }}
+                          className="min-h-[38px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold"
+                        >
+                          Hủy
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="save-ot-presets-btn"
+                          onClick={handleSavePresets}
+                          className="min-h-[38px] px-3.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold inline-flex items-center gap-1"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Lưu</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-3 gap-2">
+                    {otHourPresets.map((h) => (
+                      <button
+                        key={h}
+                        type="button"
+                        onClick={() => setOtHours(String(h))}
+                        className={`min-h-[44px] rounded-xl font-semibold text-sm border transition-all font-mono-num ${
+                          otHours === String(h)
+                            ? 'bg-sky-600 text-white border-sky-600 shadow-sm'
+                            : 'bg-white text-slate-800 border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        {h} giờ
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => setOtHours('')}
+                      className="min-h-[44px] rounded-xl font-semibold text-sm border border-rose-200 text-rose-600 bg-rose-50/70 hover:bg-rose-100 transition-colors"
+                    >
+                      Xóa
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div>

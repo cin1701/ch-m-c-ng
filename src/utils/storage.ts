@@ -6,6 +6,7 @@ import {
   DEFAULT_ALLOWANCE_LABELS,
   DEFAULT_APP_STATE,
   DEFAULT_GENERAL_CONFIG,
+  DEFAULT_OT_HOUR_PRESETS,
   DEFAULT_SALARY_CONFIG,
   LeaveCode,
   MonthPayslipOverrides,
@@ -13,6 +14,7 @@ import {
   VrDeductionRule,
 } from '../types/attendance';
 import { formatIsoDate } from './lunarCalendar';
+import { sanitizeReminderDays, sanitizeTimeHHMM } from './notifications';
 import { getMonthDays, isValidLeaveCode } from './payroll';
 
 export const STORAGE_KEY = 'socong_luong_state_v1';
@@ -30,6 +32,25 @@ function sanitizeNumber(val: unknown, fallback = 0): number {
   return Number.isFinite(num) ? num : fallback;
 }
 
+export function sanitizeOtHourPresets(raw: unknown): number[] {
+  if (!Array.isArray(raw)) {
+    return [...DEFAULT_OT_HOUR_PRESETS];
+  }
+  const seen = new Set<number>();
+  const cleaned: number[] = [];
+  for (const item of raw) {
+    const n = Number(item);
+    if (!Number.isFinite(n) || n <= 0 || n > 24) continue;
+    const rounded = Math.round(n * 100) / 100;
+    if (!seen.has(rounded)) {
+      seen.add(rounded);
+      cleaned.push(rounded);
+    }
+    if (cleaned.length >= 8) break;
+  }
+  return cleaned.length > 0 ? cleaned : [...DEFAULT_OT_HOUR_PRESETS];
+}
+
 export function migrateLegacyState(raw: unknown): AppState {
   if (!raw || typeof raw !== 'object') {
     return structuredClone(DEFAULT_APP_STATE);
@@ -41,6 +62,19 @@ export function migrateLegacyState(raw: unknown): AppState {
   const rawSalary = (obj.salary ?? obj.salaryConfig ?? {}) as Record<string, unknown>;
   const rawAllowances = (rawSalary.allowances ?? {}) as Record<string, unknown>;
   const rawRates = (rawSalary.overtimeRates ?? {}) as Record<string, unknown>;
+
+  const migratedReminderTime = sanitizeTimeHHMM(
+    rawGeneral.reminderTime,
+    DEFAULT_GENERAL_CONFIG.reminderTime
+  );
+  const shiftStartTime = sanitizeTimeHHMM(
+    rawGeneral.shiftStartTime,
+    DEFAULT_GENERAL_CONFIG.shiftStartTime
+  );
+  const shiftEndTime = sanitizeTimeHHMM(
+    rawGeneral.shiftEndTime ?? rawGeneral.reminderTime,
+    DEFAULT_GENERAL_CONFIG.shiftEndTime
+  );
 
   const general = {
     employeeName:
@@ -60,10 +94,11 @@ export function migrateLegacyState(raw: unknown): AppState {
       Math.max(1, sanitizeNumber(rawGeneral.paydayDay, DEFAULT_GENERAL_CONFIG.paydayDay))
     ),
     reminderEnabled: Boolean(rawGeneral.reminderEnabled),
-    reminderTime:
-      typeof rawGeneral.reminderTime === 'string' && /^\d{2}:\d{2}$/.test(rawGeneral.reminderTime)
-        ? rawGeneral.reminderTime
-        : DEFAULT_GENERAL_CONFIG.reminderTime,
+    reminderTime: migratedReminderTime,
+    reminderDays: sanitizeReminderDays(rawGeneral.reminderDays),
+    shiftStartTime,
+    shiftEndTime,
+    otHourPresets: sanitizeOtHourPresets(rawGeneral.otHourPresets),
   };
 
   const rawAllowanceLabels = (rawSalary.allowanceLabels ?? {}) as Record<string, unknown>;

@@ -138,13 +138,23 @@ export interface SalaryConfig {
   defaultOtherBonus: number;
 }
 
+export const DEFAULT_OT_HOUR_PRESETS = [1, 2, 3, 4, 8];
+
+export const APP_VERSION_LABEL = 'v1';
+
+export const DEFAULT_REMINDER_DAYS = [1, 2, 3, 4, 5, 6]; // T2 - T7
+
 export interface GeneralConfig {
   employeeName: string;
   companyName: string;
   annualLeaveQuota: number; // Hạn mức phép năm (mặc định 12)
   paydayDay: number; // Ngày nhận lương hàng tháng (mặc định 10)
   reminderEnabled: boolean;
-  reminderTime: string; // HH:mm
+  reminderTime: string; // HH:mm (tương thích ngược)
+  reminderDays: number[]; // Các thứ nhắc trong tuần (0 = CN, 1 = T2 ... 6 = T7)
+  shiftStartTime: string; // Giờ bắt đầu ca (HH:mm)
+  shiftEndTime: string; // Giờ tan ca (HH:mm)
+  otHourPresets: number[]; // Các mức chọn nhanh giờ tăng ca ngày thường
 }
 
 export interface PayslipItemOverride {
@@ -171,7 +181,11 @@ export const DEFAULT_GENERAL_CONFIG: GeneralConfig = {
   annualLeaveQuota: 12,
   paydayDay: 10,
   reminderEnabled: false,
-  reminderTime: '17:30',
+  reminderTime: '17:00',
+  reminderDays: [...DEFAULT_REMINDER_DAYS],
+  shiftStartTime: '08:00',
+  shiftEndTime: '17:00',
+  otHourPresets: [...DEFAULT_OT_HOUR_PRESETS],
 };
 
 export const DEFAULT_SALARY_CONFIG: SalaryConfig = {

@@ -281,3 +281,20 @@ test('default mealMode is daily, counts only actual worked days, preserves expli
   assert.equal(migratedMonthly.salary.mealMode, 'monthly');
 });
 
+test('otHourPresets defaults, sanitization, and JSON backup roundtrip work cleanly', () => {
+  assert.deepEqual(DEFAULT_APP_STATE.general.otHourPresets, [1, 2, 3, 4, 8]);
+
+  const migratedDefault = migrateLegacyState({ general: { employeeName: 'Test' } });
+  assert.deepEqual(migratedDefault.general.otHourPresets, [1, 2, 3, 4, 8]);
+
+  const sanitized = migrateLegacyState({
+    general: { otHourPresets: [1.5, -2, 0, 2, 1.5, 3.255, 30, 6] },
+  });
+  assert.deepEqual(sanitized.general.otHourPresets, [1.5, 2, 3.26, 6]);
+
+  const roundtrip = validateJsonBackup(JSON.stringify(sanitized));
+  assert.equal(roundtrip.valid, true);
+  assert.deepEqual(roundtrip.state?.general.otHourPresets, [1.5, 2, 3.26, 6]);
+});
+
+
