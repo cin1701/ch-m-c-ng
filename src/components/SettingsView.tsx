@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import {
+  FolderCheck,
   Bell,
   ChevronLeft,
   ChevronRight,
@@ -10,6 +11,7 @@ import {
   Minus,
   Plus,
   RotateCcw,
+  Share2,
   Sparkles,
   Trash2,
   Upload,
@@ -22,6 +24,7 @@ import {
   GeneralConfig,
   SalaryConfig,
 } from '../types/attendance';
+import { BackupFolderStatus } from '../utils/deviceBackup';
 import {
   DevicePermissionsStatus,
   formatWeekdayList,
@@ -36,11 +39,14 @@ interface SettingsViewProps {
   month: number;
   state: AppState;
   permissionStatus: DevicePermissionsStatus | null;
+  backupFolderStatus: BackupFolderStatus | null;
   onRequestEssentialPermissions: () => Promise<void>;
+  onRequestBackupFolderPermission: () => Promise<void>;
   onRefreshPermissions: () => Promise<void>;
   onUpdateGeneral: (next: Partial<GeneralConfig>) => void;
   onUpdateSalary: (next: SalaryConfig) => void;
   onExportJson: () => void;
+  onShareJson: () => void;
   onImportJsonText: (text: string) => void;
   onExportCsv: () => void;
   onSendBackupGmail: () => void;
@@ -108,11 +114,14 @@ export function SettingsView({
   month,
   state,
   permissionStatus,
+  backupFolderStatus,
   onRequestEssentialPermissions,
+  onRequestBackupFolderPermission,
   onRefreshPermissions,
   onUpdateGeneral,
   onUpdateSalary,
   onExportJson,
+  onShareJson,
   onImportJsonText,
   onExportCsv,
   onSendBackupGmail,
@@ -1059,6 +1068,46 @@ export function SettingsView({
               </div>
             </div>
 
+            {/* Backup Folder Permission Status & Picker */}
+            <div className="rounded-2xl bg-white/85 border border-slate-200/80 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-emerald-500/12 text-emerald-700 flex items-center justify-center shrink-0">
+                  <FolderCheck className="w-4.5 h-4.5" />
+                </div>
+                <div className="min-w-0">
+                  <h4 className="text-xs font-bold text-slate-900">
+                    Quyền thư mục sao lưu trên thiết bị
+                  </h4>
+                  <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
+                    {backupFolderStatus?.granted
+                      ? `Đã cấp quyền lưu trực tiếp vào thư mục "${backupFolderStatus.folderName ?? 'đã chọn'}".`
+                      : backupFolderStatus?.canPickFolder
+                        ? 'Chưa chọn thư mục sao lưu. Khi bấm Xuất JSON/CSV hoặc bấm nút bên cạnh, máy sẽ hỏi quyền truy cập thư mục.'
+                        : 'Thiết bị sẽ lưu tệp sao lưu về thư mục Tải xuống mặc định hoặc chia sẻ qua ứng dụng khác.'}
+                  </p>
+                </div>
+              </div>
+
+              {backupFolderStatus?.canPickFolder ? (
+                <button
+                  type="button"
+                  onClick={() => void onRequestBackupFolderPermission()}
+                  className="min-h-[44px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+                >
+                  {backupFolderStatus.granted ? 'Đổi thư mục lưu' : 'Cấp quyền thư mục'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onShareJson}
+                  className="min-h-[44px] px-3.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-800 text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+                >
+                  <Share2 className="w-4 h-4" />
+                  <span>Chia sẻ file sao lưu</span>
+                </button>
+              )}
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
               <button
                 type="button"
@@ -1324,7 +1373,9 @@ export function SettingsView({
 
               {permissionStatus?.isNativeAndroid && permissionStatus.exactAlarm !== 'n/a' && (
                 <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
-                  <span className="font-medium text-slate-700">Hẹn giờ đúng giờ (Android)</span>
+                  <span className="font-medium text-slate-700 whitespace-nowrap shrink-0">
+                    Hẹn giờ đúng giờ (Android)
+                  </span>
                   {permissionStatus.exactAlarm === 'granted' ? (
                     <span className="font-semibold text-slate-900">Đã cho phép</span>
                   ) : (
@@ -1337,6 +1388,27 @@ export function SettingsView({
                       className="min-h-[34px] px-3 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-[11px] font-semibold"
                     >
                       Mở cài đặt hẹn giờ
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {backupFolderStatus?.canPickFolder && (
+                <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+                  <span className="font-medium text-slate-700 whitespace-nowrap shrink-0">
+                    Thư mục sao lưu
+                  </span>
+                  {backupFolderStatus.granted ? (
+                    <span className="font-semibold text-slate-900 text-right truncate">
+                      {backupFolderStatus.folderName ?? 'Đã cấp quyền'}
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void onRequestBackupFolderPermission()}
+                      className="min-h-[34px] px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-[11px] font-semibold whitespace-nowrap shrink-0"
+                    >
+                      Cấp quyền thư mục
                     </button>
                   )}
                 </div>

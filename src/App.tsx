@@ -27,6 +27,13 @@ import {
   SalaryConfig,
   ShiftType,
 } from './types/attendance';
+import {
+  BackupFolderStatus,
+  getBackupFolderStatus,
+  requestBackupFolderPermission,
+  saveBackupFileToDevice,
+  shareBackupFileOnDevice,
+} from './utils/deviceBackup';
 import { getHolidayForDate, HolidayInfo } from './utils/lunarCalendar';
 import {
   applyAutoWorkAttendance,
@@ -98,6 +105,7 @@ export default function App() {
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [activeShiftNotif, setActiveShiftNotif] = useState<ShiftNotificationKind | null>(null);
   const [permStatus, setPermStatus] = useState<DevicePermissionsStatus | null>(null);
+  const [backupFolderStatus, setBackupFolderStatus] = useState<BackupFolderStatus | null>(null);
   const [permRequesting, setPermRequesting] = useState(false);
   const [permBannerDismissed, setPermBannerDismissed] = useState<boolean>(() => {
     if (typeof window === 'undefined' || !window.localStorage) return false;
@@ -112,8 +120,12 @@ export default function App() {
   }, []);
 
   const refreshPermissions = useCallback(async () => {
-    const status = await getDevicePermissionsStatus();
+    const [status, folderStatus] = await Promise.all([
+      getDevicePermissionsStatus(),
+      getBackupFolderStatus(),
+    ]);
     setPermStatus(status);
+    setBackupFolderStatus(folderStatus);
     return status;
   }, []);
 
@@ -203,6 +215,33 @@ export default function App() {
     }
   }, []);
 
+  const handleRequestBackupFolderPermission = useCallback(async () => {
+    const res = await requestBackupFolderPermission();
+    const updated = await getBackupFolderStatus();
+    setBackupFolderStatus(updated);
+
+    if (res.granted) {
+      showToast(
+        'success',
+        res.folderName
+          ? `Đã cấp quyền lưu sao lưu vào thư mục "${res.folderName}"`
+          : 'Đã cấp quyền thư mục sao lưu trên thiết bị'
+      );
+    } else if (res.cancelled) {
+      showToast('info', 'Bạn đã hủy chọn thư mục sao lưu');
+    } else if (!res.supported) {
+      showToast(
+        'info',
+        'Trình duyệt hiện tại tự động tải tệp về mục Tải xuống của máy'
+      );
+    } else {
+      showToast(
+        'error',
+        res.error ?? 'Chưa thể cấp quyền thư mục trên thiết bị này'
+      );
+    }
+  }, [showToast]);
+
   useEffect(() => {
     if (!toast) return;
     const timer = window.setTimeout(() => setToast(null), 4000);
@@ -219,14 +258,16 @@ export default function App() {
     window.scrollTo({ top: 0 });
   }, [activeTab]);
 
-  // Sync native Capacitor LocalNotifications when notification settings change
+  // Sync native Capacitor LocalNotifications when settings or permission change
   useEffect(() => {
-    syncCapacitorShiftNotifications(state.general);
+    void syncCapacitorShiftNotifications(state.general);
   }, [
     state.general.reminderEnabled,
     state.general.reminderDays,
     state.general.shiftStartTime,
     state.general.shiftEndTime,
+    permStatus?.notification,
+    permStatus?.exactAlarm,
   ]);
 
   const handleAutoCheckInToday = useCallback(
@@ -296,16 +337,38 @@ export default function App() {
 
   // Trigger interactive notification card + device/browser notification
   const triggerShiftNotification = useCallback(
-    (kind: ShiftNotificationKind) => {
+    (kind: ShiftNotificationKind, isManualTest = false) => {
       const shiftTime =
         kind === 'start' ? state.general.shiftStartTime : state.general.shiftEndTime;
 
       setActiveShiftNotif(kind);
       void dispatchDeviceNotification(kind, shiftTime, (clickedKind) => {
         setActiveShiftNotif(clickedKind);
+      }).then((result) => {
+        if (!isManualTest) return;
+        void refreshPermissions();
+        if (result.ok && result.channel === 'capacitor') {
+          showToast('success', 'Đã gửi thông báo ra thanh trạng thái trên điện thoại');
+        } else if (!result.ok && result.reason === 'permission_denied') {
+          showToast(
+            'error',
+            'Ứng dụng chưa có quyền thông báo trên máy. Hãy cấp quyền ở mục Quyền trên điện thoại.'
+          );
+        } else if (!result.ok && permStatus?.isNativeAndroid) {
+          showToast(
+            'error',
+            'Không thể gửi thông báo hệ thống trên Android. Hãy kiểm tra quyền Thông báo & Hẹn giờ.'
+          );
+        }
       });
     },
-    [state.general.shiftEndTime, state.general.shiftStartTime]
+    [
+      state.general.shiftEndTime,
+      state.general.shiftStartTime,
+      refreshPermissions,
+      showToast,
+      permStatus?.isNativeAndroid,
+    ]
   );
 
   // Listen to Service Worker / URL / Capacitor notification click actions
@@ -493,30 +556,56 @@ export default function App() {
     }));
   };
 
-  const triggerDownload = (filename: string, content: string, mimeType: string) => {
-    const blob = new Blob([content], { type: mimeType });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+  const saveExportFile = async (
+    name: string,
+    content: string,
+    mimeType: string,
+    fallbackLabel: string
+  ) => {
+    const res = await saveBackupFileToDevice(name, content, mimeType);
+    const updatedFolder = await getBackupFolderStatus();
+    setBackupFolderStatus(updatedFolder);
+
+    if (res.ok) {
+      if (res.method === 'android-folder' || res.method === 'web-folder') {
+        showToast(
+          'success',
+          `Đã lưu ${res.filename} vào thư mục "${res.folderName ?? 'đã chọn'}"`
+        );
+      } else if (res.method === 'android-picker' || res.method === 'android-documents') {
+        showToast(
+          'success',
+          `Đã lưu ${res.filename} vào bộ nhớ thiết bị`
+        );
+      } else {
+        showToast('success', `${fallbackLabel} ${res.filename}`);
+      }
+    } else if (res.cancelled) {
+      showToast('info', 'Đã hủy lưu tệp vào bộ nhớ thiết bị');
+    } else {
+      showToast('error', res.error ?? 'Không thể lưu tệp vào bộ nhớ thiết bị');
+    }
   };
 
-  const handleExportCsv = () => {
+  const handleExportCsv = async () => {
     const csv = buildAttendanceCsv(selectedYear, selectedMonth, state.attendance);
     const name = `bang-cong-${selectedYear}-${String(selectedMonth).padStart(2, '0')}.csv`;
-    triggerDownload(name, csv, 'text/csv;charset=utf-8;');
-    showToast('success', `Đã xuất file ${name}`);
+    await saveExportFile(name, csv, 'text/csv;charset=utf-8;', 'Đã xuất file');
   };
 
-  const handleExportJson = () => {
+  const handleExportJson = async () => {
     const json = JSON.stringify(state, null, 2);
     const name = `sao-luu-sochamcong-${getTodayIsoLocal()}.json`;
-    triggerDownload(name, json, 'application/json;charset=utf-8;');
-    showToast('success', `Đã tải xuống file sao lưu ${name}`);
+    await saveExportFile(name, json, 'application/json;charset=utf-8;', 'Đã tải xuống file sao lưu');
+  };
+
+  const handleShareJson = async () => {
+    const json = JSON.stringify(state, null, 2);
+    const name = `sao-luu-sochamcong-${getTodayIsoLocal()}.json`;
+    const res = await shareBackupFileOnDevice(name, json, 'application/json');
+    if (!res.ok) {
+      await saveExportFile(name, json, 'application/json;charset=utf-8;', 'Đã lưu file sao lưu');
+    }
   };
 
   const handleImportJsonText = (text: string) => {
@@ -633,19 +722,22 @@ export default function App() {
             month={selectedMonth}
             state={state}
             permissionStatus={permStatus}
+            backupFolderStatus={backupFolderStatus}
             onRequestEssentialPermissions={handleRequestEssentialPermissions}
+            onRequestBackupFolderPermission={handleRequestBackupFolderPermission}
             onRefreshPermissions={async () => {
               await refreshPermissions();
             }}
             onUpdateGeneral={handleUpdateGeneral}
             onUpdateSalary={handleUpdateSalary}
-            onExportJson={handleExportJson}
+            onExportJson={() => void handleExportJson()}
+            onShareJson={() => void handleShareJson()}
             onImportJsonText={handleImportJsonText}
-            onExportCsv={handleExportCsv}
+            onExportCsv={() => void handleExportCsv()}
             onSendBackupGmail={() => setGmailModalOpen(true)}
             onLoadDemoMonth={handleLoadDemoMonth}
             onResetAll={handleResetAll}
-            onTestNotification={triggerShiftNotification}
+            onTestNotification={(kind) => triggerShiftNotification(kind, true)}
           />
         )}
       </main>

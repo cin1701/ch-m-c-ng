@@ -234,7 +234,7 @@ export function applyShiftEndOvertime(
   return next;
 }
 
-export const ANDROID_SHIFT_CHANNEL_ID = 'so_cham_cong_shift';
+export const ANDROID_SHIFT_CHANNEL_ID = 'so_cham_cong_shift_v2';
 
 export type NotificationPermissionStatus = 'granted' | 'denied' | 'default' | 'unsupported';
 
@@ -245,7 +245,7 @@ export interface DevicePermissionsStatus {
   isNativeAndroid: boolean;
 }
 
-interface CapacitorLocalNotificationsPlugin {
+export interface CapacitorLocalNotificationsPlugin {
   requestPermissions?: () => Promise<{ display?: string }>;
   checkPermissions?: () => Promise<{ display?: string }>;
   checkExactNotificationSetting?: () => Promise<{ exact_alarm?: string }>;
@@ -273,6 +273,7 @@ interface CapacitorLocalNotificationsPlugin {
       title: string;
       body: string;
       channelId?: string;
+      smallIcon?: string;
       actionTypeId?: string;
       extra?: Record<string, unknown>;
       schedule?: {
@@ -308,18 +309,19 @@ function normalizeCapDisplayPermission(display?: string): NotificationPermission
   return 'default';
 }
 
-export async function ensureAndroidNotificationChannel(): Promise<void> {
-  const capNotif = getCapacitorLocalNotifications();
+export async function ensureAndroidNotificationChannel(
+  capOverride?: CapacitorLocalNotificationsPlugin | null
+): Promise<void> {
+  const capNotif = capOverride !== undefined ? capOverride : getCapacitorLocalNotifications();
   if (!capNotif?.createChannel) return;
   try {
     await capNotif.createChannel({
       id: ANDROID_SHIFT_CHANNEL_ID,
       name: 'Thông báo chấm công & tăng ca',
       description: 'Nhắc vào ca để chấm công nhanh và hỏi giờ tăng ca sau hết ca',
-      importance: 4,
+      importance: 5,
       visibility: 1,
       vibration: true,
-      sound: 'default',
     });
   } catch {
     // Ignore on unsupported Android versions or web
@@ -330,7 +332,7 @@ export async function requestDeviceNotificationPermission(): Promise<Notificatio
   const capNotif = getCapacitorLocalNotifications();
   if (capNotif?.requestPermissions) {
     try {
-      await ensureAndroidNotificationChannel();
+      await ensureAndroidNotificationChannel(capNotif);
       const res = await capNotif.requestPermissions();
       return normalizeCapDisplayPermission(res?.display);
     } catch {
@@ -428,14 +430,23 @@ export async function openAndroidExactAlarmSettings(): Promise<DevicePermissions
   return getDevicePermissionsStatus();
 }
 
+export interface SyncNotificationsResult {
+  ok: boolean;
+  scheduledCount: number;
+  reason?: string;
+}
+
 export async function syncCapacitorShiftNotifications(
   general: Pick<
     GeneralConfig,
     'reminderEnabled' | 'reminderDays' | 'shiftStartTime' | 'shiftEndTime'
-  >
-): Promise<void> {
-  const capNotif = getCapacitorLocalNotifications();
-  if (!capNotif?.schedule || !capNotif?.cancel) return;
+  >,
+  capOverride?: CapacitorLocalNotificationsPlugin | null
+): Promise<SyncNotificationsResult> {
+  const capNotif = capOverride !== undefined ? capOverride : getCapacitorLocalNotifications();
+  if (!capNotif?.schedule || !capNotif?.cancel) {
+    return { ok: false, scheduledCount: 0, reason: 'unavailable' };
+  }
 
   try {
     const pending = capNotif.getPending ? await capNotif.getPending() : { notifications: [] };
@@ -446,18 +457,33 @@ export async function syncCapacitorShiftNotifications(
     // Ignore pending cancel failure
   }
 
-  if (!general.reminderEnabled) return;
+  if (!general.reminderEnabled) {
+    return { ok: true, scheduledCount: 0 };
+  }
+
+  if (capNotif.checkPermissions) {
+    try {
+      const perm = await capNotif.checkPermissions();
+      if (normalizeCapDisplayPermission(perm?.display) !== 'granted') {
+        return { ok: false, scheduledCount: 0, reason: 'permission_denied' };
+      }
+    } catch {
+      // Continue best-effort if checkPermissions fails on older OS
+    }
+  }
 
   const days = sanitizeReminderDays(general.reminderDays);
-  if (days.length === 0) return;
+  if (days.length === 0) {
+    return { ok: true, scheduledCount: 0 };
+  }
 
   const [startH, startM] = sanitizeTimeHHMM(general.shiftStartTime, '08:00').split(':').map(Number);
   const [endH, endM] = sanitizeTimeHHMM(general.shiftEndTime, '17:00').split(':').map(Number);
 
-  try {
-    await ensureAndroidNotificationChannel();
+  await ensureAndroidNotificationChannel(capNotif);
 
-    if (capNotif.registerActionTypes) {
+  if (capNotif.registerActionTypes) {
+    try {
       await capNotif.registerActionTypes({
         types: [
           {
@@ -470,9 +496,23 @@ export async function syncCapacitorShiftNotifications(
           },
         ],
       });
+    } catch {
+      // Do not fail scheduling if OEM restricts action types
     }
+  }
 
-    const notifications = days.flatMap((jsDay) => {
+  let allowWhileIdle = false;
+  if (capNotif.checkExactNotificationSetting) {
+    try {
+      const exactRes = await capNotif.checkExactNotificationSetting();
+      allowWhileIdle = exactRes?.exact_alarm === 'granted';
+    } catch {
+      allowWhileIdle = false;
+    }
+  }
+
+  const buildPayload = (useAllowWhileIdle: boolean) =>
+    days.flatMap((jsDay) => {
       // Capacitor Android weekday: 1 = Sunday, 2 = Monday ... 7 = Saturday
       const capWeekday = jsDay + 1;
       return [
@@ -481,12 +521,13 @@ export async function syncCapacitorShiftNotifications(
           title: `Sổ Chấm Công · Vào ca (${general.shiftStartTime})`,
           body: 'Ấn để tự động chấm công ngày hôm nay.',
           channelId: ANDROID_SHIFT_CHANNEL_ID,
+          smallIcon: 'ic_stat_sochamcong',
           actionTypeId: 'SHIFT_START_ACTION',
           extra: { kind: 'start' },
           schedule: {
             on: { weekday: capWeekday, hour: startH, minute: startM },
             repeats: true,
-            allowWhileIdle: true,
+            ...(useAllowWhileIdle ? { allowWhileIdle: true } : {}),
           },
         },
         {
@@ -494,28 +535,56 @@ export async function syncCapacitorShiftNotifications(
           title: `Sổ Chấm Công · Tan ca (${general.shiftEndTime})`,
           body: 'Hết ca rồi! Hôm nay bạn tăng ca mấy giờ?',
           channelId: ANDROID_SHIFT_CHANNEL_ID,
+          smallIcon: 'ic_stat_sochamcong',
           actionTypeId: 'SHIFT_END_ACTION',
           extra: { kind: 'end' },
           schedule: {
             on: { weekday: capWeekday, hour: endH, minute: endM },
             repeats: true,
-            allowWhileIdle: true,
+            ...(useAllowWhileIdle ? { allowWhileIdle: true } : {}),
           },
         },
       ];
     });
 
-    await capNotif.schedule({ notifications });
-  } catch {
-    // Ignore native schedule errors if permission not yet granted
+  const payload = buildPayload(allowWhileIdle);
+  try {
+    await capNotif.schedule({ notifications: payload });
+    return { ok: true, scheduledCount: payload.length };
+  } catch (err) {
+    if (allowWhileIdle) {
+      try {
+        const fallbackPayload = buildPayload(false);
+        await capNotif.schedule({ notifications: fallbackPayload });
+        return { ok: true, scheduledCount: fallbackPayload.length };
+      } catch (fallbackErr) {
+        return {
+          ok: false,
+          scheduledCount: 0,
+          reason: fallbackErr instanceof Error ? fallbackErr.message : 'schedule_failed',
+        };
+      }
+    }
+    return {
+      ok: false,
+      scheduledCount: 0,
+      reason: err instanceof Error ? err.message : 'schedule_failed',
+    };
   }
+}
+
+export interface DispatchNotificationResult {
+  ok: boolean;
+  channel: 'capacitor' | 'sw' | 'web' | 'none';
+  reason?: string;
 }
 
 export async function dispatchDeviceNotification(
   kind: ShiftNotificationKind,
   shiftTime: string,
-  onSelectFromWebNotification?: (kind: ShiftNotificationKind) => void
-): Promise<void> {
+  onSelectFromWebNotification?: (kind: ShiftNotificationKind) => void,
+  capOverride?: CapacitorLocalNotificationsPlugin | null
+): Promise<DispatchNotificationResult> {
   const title =
     kind === 'start'
       ? `Sổ Chấm Công · Đến giờ vào ca (${shiftTime})`
@@ -525,30 +594,85 @@ export async function dispatchDeviceNotification(
       ? 'Ấn vào thông báo để tự động chấm công ngày hôm nay.'
       : 'Hôm nay bạn tăng ca mấy giờ? Ấn để chọn nhanh số giờ.';
 
-  const capNotif = getCapacitorLocalNotifications();
+  const capNotif = capOverride !== undefined ? capOverride : getCapacitorLocalNotifications();
   if (capNotif?.schedule) {
     try {
-      await ensureAndroidNotificationChannel();
-      await capNotif.schedule({
-        notifications: [
-          {
-            id: kind === 'start' ? 9101 : 9102,
-            title,
-            body,
-            channelId: ANDROID_SHIFT_CHANNEL_ID,
-            actionTypeId: kind === 'start' ? 'SHIFT_START_ACTION' : 'SHIFT_END_ACTION',
-            extra: { kind },
-            schedule: { at: new Date(Date.now() + 250), allowWhileIdle: true },
-          },
-        ],
-      });
-      return;
-    } catch {
-      // Fallback to browser notifications
+      if (capNotif.checkPermissions) {
+        const check = await capNotif.checkPermissions();
+        let status = normalizeCapDisplayPermission(check?.display);
+        if (status !== 'granted' && capNotif.requestPermissions) {
+          const req = await capNotif.requestPermissions();
+          status = normalizeCapDisplayPermission(req?.display);
+        }
+        if (status !== 'granted') {
+          return { ok: false, channel: 'none', reason: 'permission_denied' };
+        }
+      }
+
+      await ensureAndroidNotificationChannel(capNotif);
+      if (capNotif.registerActionTypes) {
+        try {
+          await capNotif.registerActionTypes({
+            types: [
+              {
+                id: 'SHIFT_START_ACTION',
+                actions: [{ id: 'AUTO_CHECKIN_TODAY', title: 'Chấm công ngay (1 công)', foreground: true }],
+              },
+              {
+                id: 'SHIFT_END_ACTION',
+                actions: [{ id: 'OPEN_OT_PROMPT', title: 'Chọn giờ tăng ca', foreground: true }],
+              },
+            ],
+          });
+        } catch {
+          // Non-fatal on OEMs that reject custom action types
+        }
+      }
+
+      const notifId = kind === 'start' ? 9101 : 9102;
+      const baseNotif = {
+        id: notifId,
+        title,
+        body,
+        channelId: ANDROID_SHIFT_CHANNEL_ID,
+        smallIcon: 'ic_stat_sochamcong',
+        actionTypeId: kind === 'start' ? 'SHIFT_START_ACTION' : 'SHIFT_END_ACTION',
+        extra: { kind },
+      };
+
+      try {
+        // Schedule 400ms in the future without allowWhileIdle so Android never throws SecurityException
+        await capNotif.schedule({
+          notifications: [
+            {
+              ...baseNotif,
+              schedule: { at: new Date(Date.now() + 400) },
+            },
+          ],
+        });
+        return { ok: true, channel: 'capacitor' };
+      } catch {
+        // Fallback: retry without schedule (fires immediately on Capacitor builds that permit direct notify)
+        await capNotif.schedule({
+          notifications: [baseNotif],
+        });
+        return { ok: true, channel: 'capacitor' };
+      }
+    } catch (err) {
+      return {
+        ok: false,
+        channel: 'none',
+        reason: err instanceof Error ? err.message : 'native_schedule_error',
+      };
     }
   }
 
-  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+  if (typeof Notification === 'undefined') {
+    return { ok: false, channel: 'none', reason: 'unsupported' };
+  }
+  if (Notification.permission !== 'granted') {
+    return { ok: false, channel: 'none', reason: 'permission_denied' };
+  }
 
   try {
     if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
@@ -565,7 +689,7 @@ export async function dispatchDeviceNotification(
               ? [{ action: 'auto_checkin', title: 'Chấm công ngay' }]
               : [{ action: 'ask_ot', title: 'Nhập giờ tăng ca' }],
         } as NotificationOptions);
-        return;
+        return { ok: true, channel: 'sw' };
       }
     }
 
@@ -579,7 +703,12 @@ export async function dispatchDeviceNotification(
       onSelectFromWebNotification?.(kind);
       notif.close();
     };
-  } catch {
-    // Ignore browser Notification failures
+    return { ok: true, channel: 'web' };
+  } catch (err) {
+    return {
+      ok: false,
+      channel: 'none',
+      reason: err instanceof Error ? err.message : 'web_notification_failed',
+    };
   }
 }

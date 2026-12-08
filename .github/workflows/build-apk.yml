@@ -35,7 +35,7 @@ jobs:
 
       - name: Prepare Capacitor Android project
         run: |
-          npm install --no-save --legacy-peer-deps @capacitor/core@^7 @capacitor/cli@^7 @capacitor/android@^7 @capacitor/assets@^3 @capacitor/local-notifications@^7
+          npm install --no-save --legacy-peer-deps @capacitor/core@^7 @capacitor/cli@^7 @capacitor/android@^7 @capacitor/assets@^3 @capacitor/local-notifications@^7 @capacitor/filesystem@^7 @capacitor/share@^7
           if [ ! -d "android" ]; then
             npx cap add android
           fi

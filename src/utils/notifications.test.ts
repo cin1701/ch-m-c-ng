@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  ANDROID_SHIFT_CHANNEL_ID,
   applyAutoWorkAttendance,
   applyShiftEndOvertime,
+  CapacitorLocalNotificationsPlugin,
+  dispatchDeviceNotification,
+  ensureAndroidNotificationChannel,
   evaluateShiftNotificationTrigger,
   formatWeekdayList,
   sanitizeReminderDays,
   sanitizeTimeHHMM,
+  syncCapacitorShiftNotifications,
 } from './notifications.ts';
 import { migrateLegacyState } from './storage.ts';
 
@@ -195,4 +200,98 @@ test('migrateLegacyState migrates legacy reminderTime to shiftEndTime and preser
 
   assert.equal(migrated.general.shiftEndTime, '18:30');
   assert.deepEqual(migrated.general.reminderDays, [1, 3, 5]);
+});
+
+test('ensureAndroidNotificationChannel configures importance=5 without broken sound=default', async () => {
+  let captured: Record<string, unknown> = {};
+  const mockCap: CapacitorLocalNotificationsPlugin = {
+    createChannel: async (ch) => {
+      captured = ch as unknown as Record<string, unknown>;
+    },
+  };
+  await ensureAndroidNotificationChannel(mockCap);
+  assert.equal(captured.id, ANDROID_SHIFT_CHANNEL_ID);
+  assert.equal(captured.importance, 5);
+  assert.equal(captured.sound, undefined);
+});
+
+test('syncCapacitorShiftNotifications omits allowWhileIdle when exactAlarm is denied and falls back on SecurityException', async () => {
+  const scheduledCalls: Array<Array<{ schedule?: { allowWhileIdle?: boolean } }>> = [];
+  const mockDeniedExact: CapacitorLocalNotificationsPlugin = {
+    getPending: async () => ({ notifications: [] }),
+    cancel: async () => {},
+    checkPermissions: async () => ({ display: 'granted' }),
+    checkExactNotificationSetting: async () => ({ exact_alarm: 'denied' }),
+    createChannel: async () => {},
+    schedule: async (opts) => {
+      scheduledCalls.push(opts.notifications);
+    },
+  };
+
+  const res1 = await syncCapacitorShiftNotifications(
+    {
+      reminderEnabled: true,
+      reminderDays: [1, 2],
+      shiftStartTime: '08:00',
+      shiftEndTime: '17:00',
+    },
+    mockDeniedExact
+  );
+  assert.equal(res1.ok, true);
+  assert.equal(res1.scheduledCount, 4);
+  assert.equal(scheduledCalls[0][0]?.schedule?.allowWhileIdle, undefined);
+
+  // Now simulate granted exactAlarm that still throws SecurityException on first schedule attempt
+  let attempts = 0;
+  const mockThrowExact: CapacitorLocalNotificationsPlugin = {
+    getPending: async () => ({ notifications: [] }),
+    cancel: async () => {},
+    checkPermissions: async () => ({ display: 'granted' }),
+    checkExactNotificationSetting: async () => ({ exact_alarm: 'granted' }),
+    createChannel: async () => {},
+    schedule: async (opts) => {
+      attempts += 1;
+      if (opts.notifications[0]?.schedule?.allowWhileIdle) {
+        throw new Error('SecurityException: exact alarm not permitted');
+      }
+    },
+  };
+
+  const res2 = await syncCapacitorShiftNotifications(
+    {
+      reminderEnabled: true,
+      reminderDays: [1],
+      shiftStartTime: '08:00',
+      shiftEndTime: '17:00',
+    },
+    mockThrowExact
+  );
+  assert.equal(attempts, 2);
+  assert.equal(res2.ok, true);
+  assert.equal(res2.scheduledCount, 2);
+});
+
+test('dispatchDeviceNotification requests permission and falls back cleanly on schedule error', async () => {
+  let requested = false;
+  let scheduledCount = 0;
+  const mockCap: CapacitorLocalNotificationsPlugin = {
+    checkPermissions: async () => ({ display: 'prompt' }),
+    requestPermissions: async () => {
+      requested = true;
+      return { display: 'granted' };
+    },
+    createChannel: async () => {},
+    schedule: async (opts) => {
+      scheduledCount += 1;
+      if (opts.notifications[0]?.schedule?.at) {
+        throw new Error('Exact alarm blocked');
+      }
+    },
+  };
+
+  const res = await dispatchDeviceNotification('start', '08:00', undefined, mockCap);
+  assert.equal(requested, true);
+  assert.equal(scheduledCount, 2);
+  assert.equal(res.ok, true);
+  assert.equal(res.channel, 'capacitor');
 });
