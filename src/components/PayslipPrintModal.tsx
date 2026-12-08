@@ -87,7 +87,7 @@ export function PayslipPrintModal({
         aria-hidden="true"
       />
 
-      <div className="print-modal-card relative z-10 w-full md:max-w-4xl max-h-[92dvh] flex flex-col bg-slate-50 rounded-t-3xl md:rounded-3xl shadow-2xl border border-white/80 overflow-hidden animate-sheet-up">
+      <div className="print-modal-card relative z-10 w-full md:max-w-4xl max-h-[calc(100dvh-max(2rem,env(safe-area-inset-top,0px)+0.75rem))] md:max-h-[92dvh] flex flex-col bg-slate-50 rounded-t-3xl md:rounded-3xl shadow-2xl border border-white/80 overflow-hidden animate-sheet-up">
         {/* Mobile grab handle */}
         <div className="no-print md:hidden pt-2.5 pb-0.5 flex justify-center bg-white">
           <div className="w-10 h-1.5 rounded-full bg-slate-300" />

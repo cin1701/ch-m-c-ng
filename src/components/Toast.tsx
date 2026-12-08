@@ -27,7 +27,7 @@ export function Toast({ toast, onDismiss }: ToastProps) {
     <div
       role="status"
       aria-live="polite"
-      className="no-print fixed top-4 left-1/2 -translate-x-1/2 z-50 w-[min(92vw,420px)] animate-sheet-up"
+      className="no-print fixed top-safe-toast left-1/2 -translate-x-1/2 z-50 w-[min(92vw,420px)] animate-sheet-up"
     >
       <div className="ios-glass rounded-2xl px-4 py-3 flex items-center gap-3 shadow-lg">
         <Icon className={`w-5 h-5 shrink-0 ${iconColor}`} />

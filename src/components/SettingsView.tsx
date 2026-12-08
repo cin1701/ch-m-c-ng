@@ -26,9 +26,7 @@ import {
 } from '../types/attendance';
 import { BackupFolderStatus } from '../utils/deviceBackup';
 import {
-  DevicePermissionsStatus,
   formatWeekdayList,
-  openAndroidExactAlarmSettings,
   ShiftNotificationKind,
   WEEKDAY_OPTIONS,
 } from '../utils/notifications';
@@ -38,11 +36,9 @@ interface SettingsViewProps {
   year: number;
   month: number;
   state: AppState;
-  permissionStatus: DevicePermissionsStatus | null;
   backupFolderStatus: BackupFolderStatus | null;
   onRequestEssentialPermissions: () => Promise<void>;
   onRequestBackupFolderPermission: () => Promise<void>;
-  onRefreshPermissions: () => Promise<void>;
   onUpdateGeneral: (next: Partial<GeneralConfig>) => void;
   onUpdateSalary: (next: SalaryConfig) => void;
   onExportJson: () => void;
@@ -113,11 +109,9 @@ export function SettingsView({
   year,
   month,
   state,
-  permissionStatus,
   backupFolderStatus,
   onRequestEssentialPermissions,
   onRequestBackupFolderPermission,
-  onRefreshPermissions,
   onUpdateGeneral,
   onUpdateSalary,
   onExportJson,
@@ -1319,100 +1313,6 @@ export function SettingsView({
               <p className="text-[11px] text-slate-500 mt-1">
                 Sau hết ca, thông báo hỏi hôm nay tăng ca mấy giờ để lưu nhanh.
               </p>
-            </div>
-          </div>
-
-          {/* Device Permissions & Background Stability */}
-          <div className="pt-4 border-t border-slate-200/70 space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div>
-                <h4 className="text-xs font-bold text-slate-800">
-                  Quyền trên điện thoại &amp; Chạy ổn định
-                </h4>
-                <p className="text-[11px] text-slate-500 mt-0.5">
-                  Cấp quyền thông báo và lưu trữ bền vững để không bị mất dữ liệu hoặc trễ nhắc ca.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => void onRequestEssentialPermissions()}
-                className="min-h-[44px] px-4 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
-              >
-                Xin quyền thông báo &amp; ổn định
-              </button>
-            </div>
-
-            <div className="rounded-2xl bg-white/85 border border-slate-200/80 divide-y divide-slate-200/70 text-xs">
-              <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
-                <span className="font-medium text-slate-700 whitespace-nowrap shrink-0">
-                  Thông báo thiết bị
-                </span>
-                <span className="font-semibold text-slate-900 text-right">
-                  {permissionStatus?.notification === 'granted'
-                    ? 'Đã cho phép'
-                    : permissionStatus?.notification === 'denied'
-                      ? 'Đang bị chặn (bật trong Cài đặt máy)'
-                      : permissionStatus?.notification === 'default'
-                        ? 'Chưa cấp quyền'
-                        : 'Chưa hỗ trợ'}
-                </span>
-              </div>
-
-              <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
-                <span className="font-medium text-slate-700 whitespace-nowrap shrink-0">
-                  Lưu trữ bền vững
-                </span>
-                <span className="font-semibold text-slate-900 text-right">
-                  {permissionStatus?.storagePersisted === true
-                    ? 'Đã bảo vệ ngoại tuyến'
-                    : permissionStatus?.storagePersisted === false
-                      ? 'Chưa kích hoạt'
-                      : 'Tự động theo máy'}
-                </span>
-              </div>
-
-              {permissionStatus?.isNativeAndroid && permissionStatus.exactAlarm !== 'n/a' && (
-                <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
-                  <span className="font-medium text-slate-700 whitespace-nowrap shrink-0">
-                    Hẹn giờ đúng giờ (Android)
-                  </span>
-                  {permissionStatus.exactAlarm === 'granted' ? (
-                    <span className="font-semibold text-slate-900">Đã cho phép</span>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await openAndroidExactAlarmSettings();
-                        await onRefreshPermissions();
-                      }}
-                      className="min-h-[34px] px-3 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-[11px] font-semibold"
-                    >
-                      Mở cài đặt hẹn giờ
-                    </button>
-                  )}
-                </div>
-              )}
-
-              {backupFolderStatus?.canPickFolder && (
-                <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
-                  <span className="font-medium text-slate-700 whitespace-nowrap shrink-0">
-                    Thư mục sao lưu
-                  </span>
-                  {backupFolderStatus.granted ? (
-                    <span className="font-semibold text-slate-900 text-right truncate">
-                      {backupFolderStatus.folderName ?? 'Đã cấp quyền'}
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => void onRequestBackupFolderPermission()}
-                      className="min-h-[34px] px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-[11px] font-semibold whitespace-nowrap shrink-0"
-                    >
-                      Cấp quyền thư mục
-                    </button>
-                  )}
-                </div>
-              )}
             </div>
           </div>
 

@@ -10,7 +10,6 @@ import {
 } from 'lucide-react';
 import { AttendanceGrid } from './components/AttendanceGrid';
 import { DayEntrySheet, EntryFocusField } from './components/DayEntrySheet';
-import { DevicePermissionBanner } from './components/DevicePermissionBanner';
 import { HolidayModal } from './components/HolidayModal';
 import { PayslipView } from './components/PayslipView';
 import { SettingsView } from './components/SettingsView';
@@ -106,11 +105,6 @@ export default function App() {
   const [activeShiftNotif, setActiveShiftNotif] = useState<ShiftNotificationKind | null>(null);
   const [permStatus, setPermStatus] = useState<DevicePermissionsStatus | null>(null);
   const [backupFolderStatus, setBackupFolderStatus] = useState<BackupFolderStatus | null>(null);
-  const [permRequesting, setPermRequesting] = useState(false);
-  const [permBannerDismissed, setPermBannerDismissed] = useState<boolean>(() => {
-    if (typeof window === 'undefined' || !window.localStorage) return false;
-    return window.localStorage.getItem('socong_permission_prompt_dismissed_v1') === '1';
-  });
 
   const lastStartNotifiedDateRef = useRef<string | null>(null);
   const lastEndNotifiedDateRef = useRef<string | null>(null);
@@ -133,13 +127,7 @@ export default function App() {
     let active = true;
     void refreshPermissions().then(async (status) => {
       if (!active) return;
-      if (
-        status.isNativeAndroid &&
-        status.notification === 'default' &&
-        typeof window !== 'undefined' &&
-        window.localStorage?.getItem('socong_native_perm_requested_v1') !== '1'
-      ) {
-        window.localStorage?.setItem('socong_native_perm_requested_v1', '1');
+      if (status.notification === 'default' || status.storagePersisted === false) {
         const next = await requestEssentialDevicePermissions();
         if (!active) return;
         setPermStatus(next);
@@ -148,8 +136,6 @@ export default function App() {
             ...prev,
             general: { ...prev.general, reminderEnabled: true },
           }));
-          window.localStorage?.setItem('socong_permission_prompt_dismissed_v1', '1');
-          setPermBannerDismissed(true);
         }
       }
     });
@@ -166,54 +152,22 @@ export default function App() {
   }, [refreshPermissions]);
 
   const handleRequestEssentialPermissions = useCallback(async () => {
-    setPermRequesting(true);
-    try {
-      const next = await requestEssentialDevicePermissions();
-      setPermStatus(next);
+    const next = await requestEssentialDevicePermissions();
+    setPermStatus(next);
 
-      if (next.notification === 'granted') {
-        setState((prev) => ({
-          ...prev,
-          general: { ...prev.general, reminderEnabled: true },
-        }));
-        if (typeof window !== 'undefined' && window.localStorage) {
-          window.localStorage.setItem('socong_permission_prompt_dismissed_v1', '1');
-        }
-        setPermBannerDismissed(true);
-        showToast(
-          'success',
-          next.storagePersisted
-            ? 'Đã cấp quyền thông báo và bảo vệ dữ liệu ổn định trên máy'
-            : 'Đã cấp quyền thông báo trên thiết bị'
-        );
-      } else if (next.notification === 'denied') {
-        if (typeof window !== 'undefined' && window.localStorage) {
-          window.localStorage.setItem('socong_permission_prompt_dismissed_v1', '1');
-        }
-        setPermBannerDismissed(true);
-        showToast(
-          'error',
-          'Quyền thông báo đang bị chặn. Hãy mở Cài đặt ứng dụng trên điện thoại để bật lại.'
-        );
-      } else {
-        showToast(
-          'info',
-          next.storagePersisted
-            ? 'Đã kích hoạt lưu trữ bền vững ngoại tuyến trên máy'
-            : 'Thiết bị chưa hỗ trợ thông báo hệ thống tại môi trường này'
-        );
-      }
-    } finally {
-      setPermRequesting(false);
+    if (next.notification === 'granted') {
+      setState((prev) => ({
+        ...prev,
+        general: { ...prev.general, reminderEnabled: true },
+      }));
+      showToast('success', 'Đã cấp quyền thông báo trên thiết bị');
+    } else if (next.notification === 'denied') {
+      showToast(
+        'error',
+        'Quyền thông báo đang bị chặn. Hãy mở Cài đặt ứng dụng trên điện thoại để bật lại.'
+      );
     }
   }, [showToast]);
-
-  const handleDismissPermissionBanner = useCallback(() => {
-    setPermBannerDismissed(true);
-    if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.setItem('socong_permission_prompt_dismissed_v1', '1');
-    }
-  }, []);
 
   const handleRequestBackupFolderPermission = useCallback(async () => {
     const res = await requestBackupFolderPermission();
@@ -668,18 +622,7 @@ export default function App() {
       <Toast toast={toast} onDismiss={() => setToast(null)} />
 
       {/* Main Content */}
-      <main className="flex-1 max-w-6xl w-full mx-auto px-3 sm:px-6 lg:px-8 pt-3 sm:pt-4 pb-28">
-        {activeTab === 'attendance' &&
-          !permBannerDismissed &&
-          permStatus &&
-          permStatus.notification === 'default' && (
-            <DevicePermissionBanner
-              busy={permRequesting}
-              onGrantAll={() => void handleRequestEssentialPermissions()}
-              onDismiss={handleDismissPermissionBanner}
-            />
-          )}
-
+      <main className="flex-1 max-w-6xl w-full mx-auto px-3 sm:px-6 lg:px-8 pt-safe pb-[calc(7rem+env(safe-area-inset-bottom,0px))]">
         {activeTab === 'attendance' && (
           <AttendanceGrid
             year={selectedYear}
@@ -721,13 +664,9 @@ export default function App() {
             year={selectedYear}
             month={selectedMonth}
             state={state}
-            permissionStatus={permStatus}
             backupFolderStatus={backupFolderStatus}
             onRequestEssentialPermissions={handleRequestEssentialPermissions}
             onRequestBackupFolderPermission={handleRequestBackupFolderPermission}
-            onRefreshPermissions={async () => {
-              await refreshPermissions();
-            }}
             onUpdateGeneral={handleUpdateGeneral}
             onUpdateSalary={handleUpdateSalary}
             onExportJson={() => void handleExportJson()}
